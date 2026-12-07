@@ -63,11 +63,21 @@ LOG_HEADER = (
 
 
 def project_root(hook_input=None):
-    """The project the plugin runs in: CLAUDE_PROJECT_DIR, else the hook input's cwd, else the current folder."""
+    """The project the plugin runs in: CLAUDE_PROJECT_DIR, else the hook input's cwd, else the nearest folder at or
+    above the current one that has .claude/memory/ or .git (so a script run from a subfolder finds the project)."""
     root = os.environ.get("CLAUDE_PROJECT_DIR")
     if not root and isinstance(hook_input, dict):
         root = hook_input.get("cwd")
-    return os.path.abspath(root or os.getcwd())
+    if root:
+        return os.path.abspath(root)
+    here = folder = os.path.abspath(os.getcwd())
+    while True:
+        if os.path.isdir(os.path.join(folder, ".claude", "memory")) or os.path.exists(os.path.join(folder, ".git")):
+            return folder
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return here
+        folder = parent
 
 
 def memory_dir(root):
@@ -296,31 +306,39 @@ def write_record(root, rec):
 # Reading records
 
 
+_DECODER = json.JSONDecoder()
+
+
+def _strip_comment(text):
+    return text.split(" #", 1)[0].rstrip() if " #" in text else text
+
+
 def _parse_scalar(text):
     text = text.strip()
     if text == "":
         return None
     if text[0] == '"':
         try:
-            return json.loads(text)
+            return _DECODER.raw_decode(text)[0]  # ignores a trailing "  # comment"
         except ValueError:
-            return text.strip('"')
+            return _strip_comment(text).strip('"')
     if text[0] == "'":
-        return text[1:-1].replace("''", "'") if text.endswith("'") and len(text) > 1 else text[1:]
+        m = re.match(r"^'((?:[^']|'')*)'", text)
+        return m.group(1).replace("''", "'") if m else text[1:]
     if text[0] == "[":
         try:
-            value = json.loads(text)
+            value = _DECODER.raw_decode(text)[0]
             if isinstance(value, list):
                 return [str(v) for v in value]
         except ValueError:
             pass
+        text = _strip_comment(text)
         inner = text[1:-1] if text.endswith("]") else text[1:]
         return [v for v in (_parse_scalar(p) for p in inner.split(",")) if v not in (None, "")]
-    if " #" in text:
-        text = text.split(" #", 1)[0].rstrip()
+    text = _strip_comment(text)
     if re.match(r"^-?\d+$", text):
         return int(text)
-    if text in ("null", "~"):
+    if text in ("null", "~", ""):
         return None
     return text
 
@@ -470,21 +488,22 @@ def append_log(root, event, rec_id, note=""):
 def add_record(root, rec, supersedes=None):
     """Store a new record. If an active record has the same subject (or supersedes names one), the new record
     replaces it: the old one is marked superseded, so the memory never holds two lines that contradict each other.
-    Returns (new record, superseded record or None)."""
+    A record whose id is already stored updates that record instead. Returns (record, superseded record or None)."""
     with _locked(root):
         ensure_store(root)
         records = load_records(root)
+        if any(r["id"] == rec["id"] for r in records):
+            # The same id is the same record (ids hash what, when and session): update it in place, e.g. to add
+            # the reason the person gave in their next message.
+            rec = write_record(root, rec)
+            append_log(root, "updated", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
+            rebuild_index(root)
+            return rec, None
         old = None
         if supersedes:
             old = next((r for r in records if r["id"] == supersedes and r["status"] == "active"), None)
         if old is None:
             old = find_same_subject(root, rec, records)
-        taken = {r["id"] for r in records}
-        rec = copy.deepcopy(rec)
-        salt = 0
-        while rec["id"] in taken:
-            salt += 1
-            rec["id"] = new_id(rec["kind"], rec["what"], rec["source"]["when"], "%s#%d" % (rec["source"]["session"], salt))
         rec = write_record(root, rec)
         append_log(root, "added", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
         if old is not None:
@@ -494,6 +513,53 @@ def add_record(root, rec, supersedes=None):
             append_log(root, "superseded", old["id"], "by " + rec["id"])
         rebuild_index(root)
         return rec, old
+
+
+def logged_ids(root, event="added"):
+    """Ids that log.md shows with this event."""
+    path = os.path.join(memory_dir(root), "log.md")
+    if not os.path.exists(path):
+        return set()
+    pattern = re.compile(r"^- \S+ " + re.escape(event) + r" ([a-z][a-z0-9-]+)")
+    with open(path, encoding="utf-8") as f:
+        return {m.group(1) for m in map(pattern.match, f) if m}
+
+
+def register_written(root, path):
+    """Take in a record file that Claude wrote itself: fill what can be filled, check it, rewrite it in the
+    standard form (scrubbed), name the file after its id, log it as added the first time, supersede an older record
+    about the same subject, and rebuild index.md. Raises ValueError when the record can't be fixed.
+    Returns (record, superseded record or None, True if it was new)."""
+    with _locked(root):
+        with open(path, encoding="utf-8") as f:
+            rec = _coerce(parse_frontmatter(f.read()))
+        stem = os.path.basename(path)[:-3]
+        if not _ID_RE.match(rec["id"] or ""):
+            if not _ID_RE.match(stem):
+                raise ValueError("bad id %r: use a kind prefix, the date and a short code, like dec-20261207-a1b2c3"
+                                 % rec["id"])
+            rec["id"] = stem
+        if not rec["source"]["when"]:
+            rec["source"]["when"] = now_utc()
+        rec = write_record(root, rec)  # validates; scrubbed and in the standard form
+        if stem != rec["id"] and os.path.abspath(path) != record_path(root, rec["id"]):
+            os.unlink(path)
+        is_new = rec["id"] not in logged_ids(root)
+        old = None
+        if rec["status"] != "active" and rec["id"] not in logged_ids(root, rec["status"]):
+            note = ("by " + rec["superseded_by"]) if rec["superseded_by"] else "marked by hand"
+            append_log(root, rec["status"], rec["id"], note)
+        if is_new:
+            append_log(root, "added", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
+            if rec["status"] == "active":
+                old = find_same_subject(root, rec, [r for r in load_records(root) if r["id"] != rec["id"]])
+            if old is not None:
+                old["status"] = "superseded"
+                old["superseded_by"] = rec["id"]
+                write_record(root, old)
+                append_log(root, "superseded", old["id"], "by " + rec["id"])
+        rebuild_index(root)
+        return rec, old, is_new
 
 
 def retire(root, rec_id, reason="", status="retired"):
@@ -612,6 +678,12 @@ def same_subject_score(a, b):
     smaller = min(len(words_a), len(words_b))
     if not shared or smaller == 0:
         return 0.0
+    if len(words_a - words_b) == 1 and len(words_b - words_a) == 1:
+        # One word swapped for another. "Use npm for installs" -> "use pnpm for installs" is the same choice made
+        # again, and so is "tabs" -> "spaces" for the same file. But "never edit migrations" and "never edit vendor"
+        # are two rules that hold side by side.
+        same_place = bool(paths_a & paths_b)
+        return 0.5 if same_place or {a.get("kind"), b.get("kind")} <= {"decision", "preference"} else 0.0
     score = len(shared) / smaller
     if score < threshold or (len(shared) < 2 and smaller > 2):
         return 0.0

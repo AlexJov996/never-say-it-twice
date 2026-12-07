@@ -4,7 +4,7 @@ A Claude Code plugin that gives Claude a project memory. It keeps what was agree
 stops applying, brings each rule back only where it belongs, learns from what went wrong, keeps `CLAUDE.md` short,
 and blocks an action when a written rule keeps getting broken.
 
-> Work in progress: the plugin skeleton is in place and the features are being built.
+> Work in progress: "remember what was agreed, and why" works; the other five jobs are being built.
 > The challenge brief this answers is in [docs/challenge-brief.md](docs/challenge-brief.md).
 
 ## Install
@@ -15,6 +15,20 @@ and blocks an action when a written rule keeps getting broken.
 ```
 
 Or try it from a clone, on another project: `./try-plugin ~/some-project`.
+
+## How it works
+
+| When | What the plugin does |
+|---|---|
+| Session start | Creates `.claude/memory/` if missing, then gives Claude the index and, in full, every project-wide record (what, why, who said it and when). Records scoped to paths come back only where they apply. |
+| Every prompt | Adds a short standing instruction with a filled-in record template: when the person states a decision, preference, rule or reason, Claude saves a record before answering, with their exact words. No reason given: Claude saves it and asks why in one question. |
+| Claude saves a record | Claude pipes the template into `scripts/remember.py`, which scrubs secrets, checks every field, writes `records/<id>.md`, supersedes an older record about the same subject and rebuilds the index. The PreToolUse hook lets that one command shape run without a permission prompt (Claude Code protects `.claude/`, so Claude's own Write tool would have to ask). |
+| End of each turn | The Stop hook reads the transcript since the last saved record and saves any decision-shaped statement by the person ("we decided", "always", "never", "from now on", "use X not Y", "don't", "because") that Claude missed. |
+
+Commands:
+
+- `/never-say-it-twice:remember <text>`: save a record by hand.
+- `/never-say-it-twice:recall [words]`: show the records that match (all active ones without words).
 
 ## What it writes where
 
@@ -47,7 +61,7 @@ None.
 ```
 solution/.claude-plugin/plugin.json   manifest
 solution/hooks/hooks.json             hook config: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop
-solution/scripts/                     hook scripts (bash or Python 3.9+ standard library, hook JSON on stdin)
+solution/scripts/                     hook scripts and the store (Python 3.9+ standard library, hook JSON on stdin)
 solution/commands/, solution/skills/  slash commands and skills
 solution/tests/run_tests.sh           unit tests (python3 -m unittest discover)
 ```

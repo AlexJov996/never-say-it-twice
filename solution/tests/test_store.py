@@ -201,6 +201,17 @@ class SameSubjectTest(StoreCase):
             with self.subTest(cand["what"]):
                 self.assertIsNone(store.find_same_subject(self.root, cand))
 
+    def test_a_swapped_choice_is_the_same_decision(self):
+        old, _ = self.add("Use npm for installs", kind="decision")
+        self.assertEqual(store.find_same_subject(self.root, rule("Use pnpm for installs", kind="decision"))["id"],
+                         old["id"])
+
+    def test_a_swapped_word_in_a_rule_is_a_different_rule(self):
+        self.add("Never edit migrations")
+        self.add("Keep the alpha files tidy")
+        self.assertIsNone(store.find_same_subject(self.root, rule("Never edit vendor")))
+        self.assertIsNone(store.find_same_subject(self.root, rule("Keep the bravo files tidy")))
+
     def test_ignores_records_that_are_not_active(self):
         old, _ = self.add("Indent with tabs", paths=["Makefile"])
         store.retire(self.root, old["id"], "Makefile was removed", status="stale")
@@ -224,10 +235,13 @@ class SameSubjectTest(StoreCase):
         new, replaced = store.add_record(self.root, rule("No releases at the end of the week"), supersedes=old["id"])
         self.assertEqual(replaced["id"], old["id"])
 
-    def test_same_id_twice_gets_a_new_id(self):
-        a, _ = self.add("Use tabs", paths=["a/**"])
-        b, _ = self.add("Use tabs", paths=["b/**"])
-        self.assertNotEqual(a["id"], b["id"])
+    def test_same_id_again_updates_the_record(self):
+        a, _ = self.add("Use tabs in the Makefile")
+        again = dict(a, why="make needs real tabs")
+        b, replaced = store.add_record(self.root, again)
+        self.assertEqual((b["id"], replaced), (a["id"], None))
+        self.assertEqual([r["why"] for r in store.load_records(self.root)], ["make needs real tabs"])
+        self.assertIn("updated " + a["id"], self.read("log.md"))
 
 
 class NoSecretReachesDiskTest(StoreCase):

@@ -1,0 +1,372 @@
+"""The hook scripts, run the way Claude Code runs them: a subprocess with the hook JSON on stdin."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(PLUGIN, "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import decisions  # noqa: E402
+import hooklib  # noqa: E402
+import pre_tool_use  # noqa: E402
+import store  # noqa: E402
+from tests.secrets import SECRETS  # noqa: E402
+
+SESSION = "11111111-2222-3333-4444-555555555555"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def run_hook(script, hook_input, root, args=(), stdin=None):
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=PLUGIN, CLAUDE_PROJECT_DIR=root)
+    proc = subprocess.run([sys.executable, os.path.join(SCRIPTS, script)] + list(args),
+                          input=json.dumps(hook_input) if stdin is None else stdin, capture_output=True, text=True,
+                          env=env, cwd=root, timeout=30)
+    return proc
+
+
+def user(text, ts="2026-12-07T10:00:00.000Z", **extra):
+    entry = {"type": "user", "message": {"role": "user", "content": text}, "timestamp": ts}
+    entry.update(extra)
+    return entry
+
+
+def assistant_writes(path, ts="2026-12-07T10:00:05.000Z"):
+    return {"type": "assistant", "timestamp": ts, "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "name": "Write", "id": "t1", "input": {"file_path": path, "content": "..."}}]}}
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-hooks-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def hook(self, script, hook_input=None, args=()):
+        data = {"session_id": SESSION, "cwd": self.root}
+        data.update(hook_input or {})
+        proc = run_hook(script, data, self.root, args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stdout
+
+    def transcript(self, entries):
+        path = os.path.join(self.root, "transcript.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+        return path
+
+    def add(self, what, **kw):
+        kw.setdefault("who", "person")
+        return store.add_record(self.root, store.new_record(kw.pop("kind", "decision"), what, **kw))[0]
+
+
+class SessionStartTest(HookCase):
+    def test_creates_the_store_and_says_so(self):
+        out = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertTrue(os.path.isfile(os.path.join(store.memory_dir(self.root), "index.md")))
+        self.assertIn(".claude/memory/", out)
+        self.assertIn("No records yet", out)
+
+    def test_prints_project_wide_records_in_full_and_scoped_ones_only_in_the_index(self):
+        wide = self.add("Use pnpm, not npm", why="npm's lockfile breaks CI",
+                        said="we decided to use pnpm, npm's lockfile breaks CI")
+        scoped = self.add("API payloads use snake_case", why="the mobile app expects it", paths=["src/api/**"])
+        out = self.hook("session_start.py")
+        self.assertIn("why: npm's lockfile breaks CI", out)
+        self.assertIn('said: "we decided to use pnpm, npm\'s lockfile breaks CI"', out)
+        self.assertIn(scoped["id"], out)                    # in the index
+        self.assertNotIn("the mobile app expects it", out)  # but not in full
+        self.assertIn(wide["id"], out)
+
+    def test_stays_short(self):
+        words = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa "
+                 "quebec romeo sierra tango uniform victor whiskey xray yankee zulu amber cobalt indigo jade").split()
+        for n, word in enumerate(words):
+            self.add("Prefer %sware over %stool for %sjobs" % (word, word, word), why="reason %d" % n)
+        out = self.hook("session_start.py")
+        self.assertLessEqual(len(out.splitlines()), 62)
+        self.assertIn("more", out)
+
+    def test_retired_records_are_left_out(self):
+        rec = self.add("Deploy from the old server")
+        store.retire(self.root, rec["id"], "server is gone")
+        self.assertNotIn(rec["id"], self.hook("session_start.py"))
+
+
+class PromptSubmitTest(HookCase):
+    def test_instruction_carries_a_filled_template_that_parses(self):
+        out = self.hook("prompt_submit.py", {"prompt": "hello"})
+        self.assertIn("source.said", out)
+        template = out[out.index("---\n"):]
+        data = store._coerce(store.parse_frontmatter(template))
+        self.assertEqual(data["source"]["session"], SESSION)
+        self.assertEqual(data["source"]["who"], "person")
+        self.assertRegex(data["id"], r"^dec-\d{8}-[0-9a-f]{6}$")
+        self.assertRegex(data["source"]["when"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+
+class StopTest(HookCase):
+    def stop(self, entries, **extra):
+        data = {"hook_event_name": "Stop", "transcript_path": self.transcript(entries), "stop_hook_active": False}
+        data.update(extra)
+        return self.hook("stop.py", data)
+
+    def test_records_a_decision_with_the_exact_words(self):
+        out = self.stop([user("we decided to use pnpm, npm's lockfile breaks CI")])
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["source"]["said"], "we decided to use pnpm, npm's lockfile breaks CI")
+        self.assertEqual((rec["kind"], rec["what"], rec["why"]), ("decision", "Use pnpm", "npm's lockfile breaks CI"))
+        self.assertEqual((rec["source"]["who"], rec["source"]["session"]), ("person", SESSION))
+        self.assertEqual(rec["source"]["when"], "2026-12-07T10:00:00Z")
+        self.assertIn("remembered", out)
+        self.assertIn(rec["id"], read(os.path.join(store.memory_dir(self.root), "index.md")))
+
+    def test_does_nothing_when_stop_hook_active(self):
+        self.assertEqual(self.stop([user("we decided to use pnpm")], stop_hook_active=True), "")
+        self.assertEqual(store.load_records(self.root), [])
+
+    def test_ignores_questions_tool_results_and_noise(self):
+        self.stop([
+            user("which package manager do we use and why?"),
+            user("I don't know why the build fails"),
+            user("<command-name>/clear</command-name>"),
+            user("Never mind", isMeta=True),
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "always use --force here"}]}},
+        ])
+        self.assertEqual(store.load_records(self.root), [])
+
+    def test_no_duplicate_when_claude_already_wrote_it(self):
+        self.add("Use pnpm instead of npm", why="lockfile breaks CI", session=SESSION,
+                 said="we decided to use pnpm, npm's lockfile breaks CI")
+        self.stop([user("we decided to use pnpm, npm's lockfile breaks CI")])
+        self.assertEqual(len(store.load_records(self.root)), 1)
+
+    def test_running_twice_adds_nothing_new(self):
+        entries = [user("From now on run the linter before every commit.")]
+        self.stop(entries)
+        self.stop(entries)
+        self.assertEqual(len(store.load_records(self.root)), 1)
+
+    def test_only_looks_after_the_last_record_write(self):
+        path = os.path.join(store.records_dir(self.root), "dec-20261207-aaaaaa.md")
+        entries = [user("Always squash merge feature branches.", ts="2026-12-07T09:00:00Z"),
+                   user("we decided to use pnpm", ts="2026-12-07T10:00:00Z"), assistant_writes(path),
+                   user("never edit src/generated by hand, the codegen overwrites it", ts="2026-12-07T10:01:00Z")]
+        self.stop(entries)
+        whats = sorted(r["what"] for r in store.load_records(self.root))
+        self.assertEqual(whats, ["Never edit src/generated by hand", "Use pnpm"])
+
+    def test_a_later_session_supersedes_the_old_decision(self):
+        old = self.add("Use npm for installs", session="older-session", said="use npm for installs")
+        self.stop([user("we decided to use pnpm for installs, npm's lockfile breaks CI")])
+        got = store.get_record(self.root, old["id"])
+        self.assertEqual(got["status"], "superseded")
+
+    def test_no_secret_from_the_transcript_reaches_disk(self):
+        text = "From now on deploy with " + SECRETS["TOKEN="][0] + " and never paste " + SECRETS["github token"][0]
+        self.stop([user(text)])
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                content = read(os.path.join(folder, name))
+                self.assertNotIn(SECRETS["TOKEN="][1], content)
+                self.assertNotIn(SECRETS["github token"][1], content)
+
+
+class MemoryGuardTest(HookCase):
+    def pre(self, tool, tool_input):
+        out = self.hook("pre_tool_use.py", {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input})
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def test_record_writes_are_allowed_and_scrubbed(self):
+        path = os.path.join(store.records_dir(self.root), "dec-20261207-abcdef.md")
+        text, secret = SECRETS["API_KEY="]
+        got = self.pre("Write", {"file_path": path, "content": "said: " + text})
+        self.assertEqual(got["permissionDecision"], "allow")
+        self.assertNotIn(secret, got["updatedInput"]["content"])
+        self.assertEqual(got["updatedInput"]["file_path"], path)
+        got = self.pre("MultiEdit", {"file_path": path, "edits": [{"old_string": "a", "new_string": text}]})
+        self.assertNotIn(secret, got["updatedInput"]["edits"][0]["new_string"])
+
+    def test_index_and_log_are_off_limits(self):
+        for name in ("index.md", "log.md"):
+            got = self.pre("Edit", {"file_path": os.path.join(store.memory_dir(self.root), name),
+                                    "old_string": "a", "new_string": "b"})
+            self.assertEqual(got["permissionDecision"], "deny")
+
+    def test_other_files_are_not_touched(self):
+        self.assertIsNone(self.pre("Write", {"file_path": os.path.join(self.root, "src", "app.py"), "content": "x"}))
+        self.assertIsNone(self.pre("Bash", {"command": "ls"}))
+
+    def write_by_hand(self, name, text):
+        os.makedirs(store.records_dir(self.root), exist_ok=True)
+        path = os.path.join(store.records_dir(self.root), name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def post(self, path):
+        out = self.hook("post_tool_use.py", {"hook_event_name": "PostToolUse", "tool_name": "Write",
+                                             "tool_input": {"file_path": path, "content": "..."}})
+        return json.loads(out) if out.strip() else None
+
+    def test_a_record_claude_wrote_is_taken_in(self):
+        old = self.add("Use npm for installs", session="older")
+        path = self.write_by_hand("dec-20261207-123abc.md", (
+            "---\nid: dec-20261207-123abc\nkind: decision   # decision | rule\nwhat: \"Use pnpm for installs\"\n"
+            "why: \"npm's lockfile breaks CI\"\nsource:\n  who: person\n  when: \"2026-12-07T10:00:00Z\"\n"
+            "  session: \"%s\"\n  said: \"we decided to use pnpm\"\napplies:\n  paths: []  # everywhere\n"
+            "  tasks: []\n  tools: []\nuntil: never\nstatus: active\nsuperseded_by: \"\"\nbreaches: 0\n"
+            "enforce: remind\n---\n" % SESSION))
+        out = self.post(path)
+        self.assertIn("dec-20261207-123abc", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(store.get_record(self.root, old["id"])["status"], "superseded")
+        self.assertIn("added dec-20261207-123abc", read(os.path.join(store.memory_dir(self.root), "log.md")))
+        self.post(path)  # a second edit of the same record is not logged as added again
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.assertEqual(log.count("added dec-20261207-123abc"), 1)
+
+    def test_marking_an_old_record_superseded_by_hand_is_logged(self):
+        old = self.add("Use npm for installs", session="older")
+        text = read(store.record_path(self.root, old["id"]))
+        path = self.write_by_hand(old["id"] + ".md", text.replace("status: active", "status: superseded")
+                                  .replace('superseded_by: ""', "superseded_by: dec-20261207-999999"))
+        self.post(path)
+        self.assertIn("superseded %s: by dec-20261207-999999" % old["id"],
+                      read(os.path.join(store.memory_dir(self.root), "log.md")))
+        self.assertNotIn(old["id"], read(os.path.join(store.memory_dir(self.root), "index.md")))
+
+    def test_a_broken_record_is_sent_back(self):
+        path = self.write_by_hand("dec-20261207-bad000.md", "---\nkind: opinion\nwhat: x\n---\n")
+        out = self.post(path)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("kind", out["reason"])
+
+
+class RememberCommandTest(HookCase):
+    def command(self, **fill):
+        cmd = hooklib.remember_command(SESSION)
+        for placeholder, value in fill.items():
+            cmd = cmd.replace(placeholder, value)
+        return cmd
+
+    def test_the_exact_command_is_allowed(self):
+        os.environ["CLAUDE_PLUGIN_ROOT"] = PLUGIN
+        try:
+            cmd = self.command(**{"<the decision, rule or fact, in one line>": "Use pnpm"})
+            self.assertTrue(pre_tool_use.is_remember_command(cmd, PLUGIN))
+            with_id = cmd.replace("remember.py\" <<", "remember.py\" --supersedes dec-20261201-abcdef <<")
+            self.assertTrue(pre_tool_use.is_remember_command(with_id, PLUGIN))
+            out = json.loads(self.hook("pre_tool_use.py", {"tool_name": "Bash", "tool_input": {"command": cmd}}))
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
+            self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["command"],
+                             "CLAUDE_SESSION_ID=%s %s" % (SESSION, cmd))
+        finally:
+            del os.environ["CLAUDE_PLUGIN_ROOT"]
+
+    def test_anything_else_is_not_allowed(self):
+        cmd = self.command()
+        script = os.path.join(PLUGIN, "scripts", "remember.py")
+        for bad in (cmd + " && rm -rf ~", "cd /tmp && " + cmd, cmd.replace("<<'RECORD'", "<<RECORD"),
+                    cmd.replace("---\nid:", "---\nRECORD\nrm -rf ~\nid:"),
+                    cmd.replace(script, "/tmp/evil/scripts/remember.py"), cmd + "; echo hi",
+                    'python3 "%s" < /etc/passwd' % script, ""):
+            with self.subTest(bad[:60]):
+                self.assertFalse(pre_tool_use.is_remember_command(bad, PLUGIN))
+        out = self.hook("pre_tool_use.py", {"tool_name": "Bash", "tool_input": {"command": cmd + " && rm -rf ~"}})
+        self.assertEqual(out, "")
+
+    def remember(self, text, args=()):
+        return run_hook("remember.py", None, self.root, args=args, stdin=text)
+
+    def test_saves_the_filled_template(self):
+        template = hooklib.record_template(SESSION).replace("<the decision, rule or fact, in one line>", "Use pnpm") \
+            .replace("<the reason they gave>", "npm's lockfile breaks CI") \
+            .replace("<their exact words>", "we decided to use pnpm, npm's lockfile breaks CI")
+        proc = self.remember(template)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("saved dec-", proc.stdout)
+        [rec] = store.load_records(self.root)
+        self.assertEqual((rec["what"], rec["why"], rec["source"]["session"]), ("Use pnpm", "npm's lockfile breaks CI", SESSION))
+        self.assertIn("added " + rec["id"], read(os.path.join(store.memory_dir(self.root), "log.md")))
+
+    def test_fills_id_and_time_and_takes_json(self):
+        proc = self.remember(json.dumps({"kind": "rule", "what": "Never force-push main", "source": {"who": "person"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        [rec] = store.load_records(self.root)
+        self.assertRegex(rec["id"], r"^rule-\d{8}-[0-9a-f]{6}$")
+
+    def test_session_comes_from_the_environment_when_the_record_has_none(self):
+        os.environ["CLAUDE_SESSION_ID"] = "sess-from-hook"
+        try:
+            proc = self.remember(json.dumps({"kind": "rule", "what": "Never force-push main"}))
+        finally:
+            del os.environ["CLAUDE_SESSION_ID"]
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(store.load_records(self.root)[0]["source"]["session"], "sess-from-hook")
+
+    def test_a_bad_record_is_refused_with_the_reason(self):
+        proc = self.remember("---\nkind: opinion\nwhat: x\nsource:\n  who: Alice\n---\n")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not saved", proc.stderr)
+        self.assertEqual(store.load_records(self.root), [])
+
+    def test_no_secret_is_saved(self):
+        text, secret = SECRETS["github token"]
+        proc = self.remember(json.dumps({"kind": "fact", "what": "Push with " + text, "source": {"said": text}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn(secret, read(os.path.join(folder, name)))
+
+
+class RecallTest(HookCase):
+    def test_finds_by_words_and_lists_all_without(self):
+        self.add("Use pnpm, not npm", why="npm's lockfile breaks CI")
+        self.add("Squash merge feature branches", kind="rule")
+        out = self.hook("recall.py", args=["package", "pnpm"])
+        self.assertIn("Use pnpm", out)
+        self.assertNotIn("Squash", out)
+        self.assertEqual(self.hook("recall.py").count("what:"), 2)
+        self.assertIn("No records matching", self.hook("recall.py", args=["kubernetes"]))
+
+
+class DecisionsTest(unittest.TestCase):
+    def test_shapes(self):
+        cases = {
+            "we decided to use pnpm, npm's lockfile breaks CI": ("decision", "Use pnpm", "npm's lockfile breaks CI"),
+            "From now on run the linter before every commit.": ("rule", "Run the linter before every commit", ""),
+            "Never edit src/generated. They are overwritten by the codegen step.":
+                ("rule", "Never edit src/generated", "They are overwritten by the codegen step"),
+            "Use tabs not spaces in the Makefile because make needs them":
+                ("decision", "Use tabs not spaces in the Makefile", "make needs them"),
+            "I'd prefer short commit messages": ("preference", "I'd prefer short commit messages", ""),
+            "Don't push to main. Because CI deploys it.": ("rule", "Don't push to main", "CI deploys it"),
+        }
+        for text, want in cases.items():
+            with self.subTest(text):
+                [got] = decisions.find_decisions(text)
+                self.assertEqual((got["kind"], got["what"], got["why"]), want)
+                self.assertIn(got["said"].rstrip("."), text)
+
+    def test_not_decisions(self):
+        for text in ("which package manager do we use and why?", "I don't know why the build fails",
+                     "fix the login bug please", "don't worry about the tests for now", "ok", "never mind that",
+                     "Always?"):
+            with self.subTest(text):
+                self.assertEqual(decisions.find_decisions(text), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
