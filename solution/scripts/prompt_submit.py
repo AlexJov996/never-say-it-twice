@@ -5,6 +5,7 @@ template printed here (time, session and a fresh id already filled in) into scri
 
 It also brings back records whose applies.tasks words appear in the prompt, once per session."""
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +30,19 @@ INSTRUCTION = (
 )
 
 
+CLAUDE_MD_WORDS = re.compile(r"claude\.md|\bpermanent(?:ly)?\b|\bfor good\b|\bstanding (?:rule|instruction)|"
+                             r"\bproject instructions\b", re.I)
+
+
+def claude_md_instruction():
+    """Said only when the prompt is about CLAUDE.md or making a rule permanent."""
+    return ("never-say-it-twice: to put a rule in CLAUDE.md, first find the line it replaces by running this (the "
+            "new line in place of <...>):\n" + 'python3 "%s" --propose <<\'LINE\'\n<the new line>\nLINE\n'
+            % os.path.join(hooklib.plugin_root(), "scripts", "tidy.py") +
+            "Show the person what it proposes, quoting the exact old line and the new one, and edit CLAUDE.md only "
+            "once they accept: replace the line it contradicts, never add a second line that says otherwise.")
+
+
 def task_records(hook_input):
     """Active records whose applies.tasks match this prompt and that weren't shown yet this session."""
     prompt = hook_input.get("prompt") or ""
@@ -46,6 +60,8 @@ def build(hook_input):
             parts.extend(hooklib.describe(rec))
         parts.append("")
     parts += [INSTRUCTION, hooklib.TEMPLATE_NOTES, hooklib.remember_command(hook_input.get("session_id"))]
+    if CLAUDE_MD_WORDS.search(hook_input.get("prompt") or ""):
+        parts.append(claude_md_instruction())
     return "\n".join(parts)
 
 

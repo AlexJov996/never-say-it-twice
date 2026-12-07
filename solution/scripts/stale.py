@@ -46,6 +46,10 @@ cd export echo source set unset alias eval exec env sudo time nohup then else fi
 true false test [ printf read
 """.split())
 _RUN_VERB = r"(?:run|running|runs|use|using|uses|call|calling|type|execute|executing|try|via|with|invoke)"
+_PROSE_WORDS = set("""
+to for with the a an and or in on at by of from into instead first again before after when if so as is are was
+only always never also then this that it its your our their all every each any some here there now
+""".split())
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _TOKEN_STRIP = "()[]{}<>\"',.;:!?*"
@@ -178,7 +182,9 @@ def references(text, root):
     # two: "run make test before pushing" is `make test`.
     for m in re.finditer(r"\b%s\s+(?:the\s+)?(?:command\s+)?((?:npm|pnpm|yarn|bun|make)(?:\s+[\w:./=-]+){1,2})"
                          % _RUN_VERB, prose, re.I):
-        words = [w.rstrip(".:") for w in m.group(1).split()]
+        words = [w.rstrip(".:,;") for w in m.group(1).split()]
+        if words[1].lower() in _PROSE_WORDS:
+            continue  # "use yarn to install", "run make with care": English, not a target
         words = words[:2] if words[0] == "make" or words[1] != "run" else words[:3]
         refs.extend(_runner_ref(words, " ".join(words)) or [])
     for m in re.finditer(r"\b(?:npm|pnpm|yarn|bun)\s+run\s+[\w:-]+(?:\.[\w-]+)*", prose):
@@ -415,14 +421,16 @@ def missing(refs, project, skip=()):
         elif ref.kind == "script":
             scripts = project.scripts()
             if scripts is None:
-                out.append((ref, "package.json (for `%s`) is no longer there" % ref.shown))
+                if project.existed("package.json"):
+                    out.append((ref, "package.json (for `%s`) is no longer there" % ref.shown))
             elif ref.value not in scripts:
                 out.append((ref, 'the package.json script "%s" (for `%s`) is no longer there (scripts now: %s)'
                             % (ref.value, ref.shown, ", ".join(_close(ref.value, scripts)) or "none")))
         elif ref.kind == "target":
             targets = project.targets()
             if targets is None:
-                out.append((ref, "the Makefile (for `%s`) is no longer there" % ref.shown))
+                if project.existed("Makefile"):
+                    out.append((ref, "the Makefile (for `%s`) is no longer there" % ref.shown))
             elif ref.value not in targets and "%" not in targets:
                 out.append((ref, 'the make target "%s" (for `%s`) is no longer there (targets now: %s)'
                             % (ref.value, ref.shown, ", ".join(_close(ref.value, targets)) or "none")))
@@ -442,6 +450,65 @@ def missing(refs, project, skip=()):
     order = {id(r): i for i, r in enumerate(refs)}
     out.sort(key=lambda pair: order.get(id(pair[0]), 0))
     return out
+
+
+def _diff_names(diff, pattern):
+    """(removed, added) names matched by pattern on the - and + lines of a unified diff."""
+    removed, added = set(), set()
+    for line in diff.splitlines():
+        if line[:1] in "-+" and not line.startswith(("---", "+++")):
+            m = pattern.match(line[1:])
+            if m:
+                (removed if line[0] == "-" else added).update(n for n in m.group(1).split() if not n.startswith("."))
+    return removed, added
+
+
+def renamed_to(ref, project):
+    """What a gone script, make target or path was renamed to, from git (the working tree first, then the commit
+    that removed it), or None when git shows no single clear rename."""
+    root = project.root
+    if ref.kind in ("target", "script"):
+        if ref.kind == "target":
+            files = [f for f in project.files() if os.path.basename(f) in ("Makefile", "makefile", "GNUmakefile")]
+            pattern = re.compile(r"^([^\s:#=][^:=#]*?)\s*::?(?!=)")
+            now = project.targets() or set()
+        else:
+            files = [f for f in project.files() if os.path.basename(f) == "package.json"]
+            pattern = re.compile(r'^\s*"([^"]+)"\s*:')
+            now = set(project.scripts() or {})
+        if not files:
+            return None
+        diffs = [conditions.git(root, "diff", "HEAD", "-U0", "--", *files) or ""]
+        commit = conditions.git(root, "log", "-1", "--format=%H", "-G", re.escape(ref.value), "--", *files)
+        if commit and commit.strip():
+            diffs.append(conditions.git(root, "show", "--format=", "-U0", commit.strip(), "--", *files) or "")
+        for diff in diffs:
+            removed, added = _diff_names(diff, pattern)
+            new = (added - removed) & now
+            if ref.value in removed and len(new) == 1:
+                return new.pop()
+        return None
+    if ref.kind == "path":
+        value = ref.value.rstrip("/")
+        status = conditions.git(root, "status", "--porcelain", "-M") or ""
+        pairs = [line[3:].split(" -> ", 1) for line in status.splitlines() if line[:1] == "R" and " -> " in line]
+        commit = conditions.git(root, "log", "-1", "--format=%H", "--diff-filter=D", "--", value)
+        if commit and commit.strip():
+            shown = conditions.git(root, "show", "-M", "--name-status", "--format=", commit.strip()) or ""
+            pairs += [line.split("\t")[1:3] for line in shown.splitlines() if line.startswith("R")]
+        targets = set()
+        for pair in pairs:
+            if len(pair) != 2:
+                continue
+            old, new = pair
+            if old == value:
+                targets.add(new)
+            elif old.startswith(value + "/") and new.endswith(old[len(value):]):
+                targets.add(new[: len(new) - len(old) + len(value)])
+        if len(targets) == 1:
+            target = targets.pop()
+            return target if os.path.lexists(os.path.join(root, target)) else None
+    return None
 
 
 def claude_md_lines(root):

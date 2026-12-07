@@ -1,0 +1,282 @@
+"""Keep the instructions clean: one active record per subject, and tidy's findings and proposals for CLAUDE.md."""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import hooklib  # noqa: E402
+import store  # noqa: E402
+import tidy  # noqa: E402
+from tests.test_conditions import commit, git  # noqa: E402
+from tests.test_hooks import HookCase, read, run_hook  # noqa: E402
+
+CLAUDE_MD = """# Acme web
+
+## Setup
+- Use yarn to install dependencies.
+- Never commit directly to main; open a pull request.
+
+## Code style
+- Use TypeScript for all new files.
+- Indent with 2 spaces.
+
+## Testing
+- Don't use snapshot tests for components.
+- Snapshot tests are fine for API payloads.
+"""
+
+
+class TidyCase(HookCase):
+    def claude_md(self, text=CLAUDE_MD, rel="CLAUDE.md"):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def decide(self, what, **kw):
+        return self.add(what, kind=kw.pop("kind", "decision"), **kw)
+
+    def report(self):
+        return self.hook("tidy.py")
+
+    def pre(self, tool, tool_input):
+        proc = run_hook("pre_tool_use.py", {"session_id": "s", "cwd": self.root, "tool_name": tool,
+                                            "tool_input": tool_input}, self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)["hookSpecificOutput"] if proc.stdout.strip() else {}
+
+
+class OneActiveRecordPerSubjectTest(TidyCase):
+    def test_two_records_on_one_subject_leave_one_active(self):
+        old = self.decide("Use yarn for installs")
+        new = self.decide("Use pnpm for installs")
+        active = store.load_records(self.root, status="active")
+        self.assertEqual([r["id"] for r in active], [new["id"]])
+        old = store.get_record(self.root, old["id"])
+        self.assertEqual((old["status"], old["superseded_by"]), ("superseded", new["id"]))
+        log = read(os.path.join(self.root, ".claude", "memory", "log.md"))
+        self.assertIn("added %s: decision: Use pnpm for installs (replaces %s)" % (new["id"], old["id"]), log)
+        self.assertIn("superseded %s: by %s: Use pnpm for installs" % (old["id"], new["id"]), log)
+
+    def test_alternatives_with_no_word_in_common_are_one_subject(self):
+        old = self.decide("We install packages with yarn")
+        new = self.decide("Use pnpm, not npm")
+        self.assertEqual(store.get_record(self.root, old["id"])["status"], "superseded")
+        self.assertEqual(store.get_record(self.root, new["id"])["status"], "active")
+
+    def test_a_failure_about_a_command_does_not_replace_a_decision(self):
+        decision = self.decide("Use pnpm, not npm")
+        self.add("Use `pnpm test`, not `npm test`", kind="failure", tools=["Bash:npm test*"], who="tool-output")
+        self.assertEqual(store.get_record(self.root, decision["id"])["status"], "active")
+
+    def test_every_older_record_on_the_subject_is_superseded(self):
+        a = store.write_record(self.root, store.new_record("decision", "Use npm", when="2026-12-01T10:00:00Z"))
+        b = store.write_record(self.root, store.new_record("decision", "Use yarn", when="2026-12-02T10:00:00Z"))
+        new, _ = store.add_record(self.root, store.new_record("decision", "Use pnpm"))
+        self.assertEqual({store.get_record(self.root, r["id"])["status"] for r in (a, b)}, {"superseded"})
+        self.assertIn("replaces", store.replaced_line(new))
+        self.assertEqual([r["id"] for r in store.load_records(self.root, status="active")], [new["id"]])
+
+    def test_remember_prints_what_replaced_what(self):
+        old = self.decide("Use yarn for installs")
+        proc = run_hook("remember.py", {}, self.root, stdin=json.dumps({"kind": "decision", "what": "Use pnpm for installs"}))
+        line = [l for l in proc.stdout.splitlines() if "replaces" in l][0]
+        self.assertRegex(line, r'^never-say-it-twice: dec-\S+ \("Use pnpm for installs"\) replaces %s \("Use yarn for '
+                               r'installs"\), now superseded\.$' % old["id"])
+
+
+class RelationTest(unittest.TestCase):
+    def test_contradictions(self):
+        for a, b in (("Use yarn to install dependencies.", "Use pnpm"), ("Run tests with jest", "Prefer vitest over jest"),
+                     ("Never force-push to main", "Force-push to main is fine"), ("Indent with tabs", "Indent with 2 spaces"),
+                     ("- Don't use default exports", "Use default exports")):
+            self.assertEqual(tidy.relation(a, b), "contradiction", (a, b))
+
+    def test_duplicates(self):
+        for a, b in (("- Never commit directly to main.", "never commit directly to main"),
+                     ("Use pnpm, not npm", "We use pnpm for everything"),
+                     ("Run the linter before every commit", "Before every commit, run the linter")):
+            self.assertEqual(tidy.relation(a, b), "duplicate", (a, b))
+
+    def test_unrelated(self):
+        for a, b in (("Don't use snapshot tests for components", "Snapshot tests are fine for API payloads"),
+                     ("Never edit files in vendor", "Never edit generated migrations"),
+                     ("Use TypeScript for new files", "Indent with 2 spaces"), ("Node 20 is required", "Use pnpm")):
+            self.assertIsNone(tidy.relation(a, b), (a, b))
+
+    def test_replacement(self):
+        self.assertEqual(tidy.replacement("- Use yarn to install dependencies.", "Use pnpm, not npm"),
+                         "- Use pnpm to install dependencies.")
+        self.assertEqual(tidy.replacement("- Use yarn, not pnpm.", "Use pnpm"), "- Use pnpm, not yarn.")
+        self.assertEqual(tidy.replacement("* Never force-push.", "Force-push to feature branches is fine"),
+                         "* Force-push to feature branches is fine.")
+
+
+class TidyReportTest(TidyCase):
+    def test_a_new_pnpm_decision_proposes_replacing_the_yarn_line(self):
+        self.claude_md()
+        rec = self.decide("Use pnpm, not npm", why="npm's lockfile breaks CI")
+        out = self.report()
+        self.assertIn("CLAUDE.md line 4 contradicts record %s" % rec["id"], out)
+        self.assertIn("   old: - Use yarn to install dependencies.\n   new: - Use pnpm to install dependencies.", out)
+        self.assertEqual(read(os.path.join(self.root, "CLAUDE.md")), CLAUDE_MD)  # proposed, never applied
+
+    def test_a_clean_file_has_nothing_to_tidy(self):
+        self.claude_md()
+        self.assertIn("Nothing to tidy", self.report())
+
+    def test_duplicate_lines_and_records(self):
+        self.claude_md(CLAUDE_MD + "- Never commit directly to main; open a pull request.\n")
+        scoped = self.add("Indent with 2 spaces", kind="rule", paths=["src/**"])
+        wide = self.add("Use TypeScript for all new files", kind="rule")
+        out = self.report()
+        self.assertIn("CLAUDE.md line 14 repeats line 5.\n   CLAUDE.md line 14\n"
+                      "   old: - Never commit directly to main; open a pull request.\n   new: remove", out)
+        self.assertIn("CLAUDE.md line 9 repeats record %s" % scoped["id"], out)
+        # a project-wide record that CLAUDE.md states too is fine: it is just not printed twice
+        self.assertNotIn(wide["id"], out)
+        start = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("1 record is already in CLAUDE.md, so not repeated here (%s: line 8)." % wide["id"], start)
+        self.assertNotIn("Use TypeScript for all new files\n", start)
+
+    def test_records_that_contradict_each_other(self):
+        a = store.write_record(self.root, store.new_record("rule", "Never force-push to main", when="2026-12-01T10:00:00Z"))
+        b = store.write_record(self.root, store.new_record("rule", "Force-push to main is fine after review",
+                                                           when="2026-12-02T10:00:00Z"))
+        store.rebuild_index(self.root)
+        self.assertIn("Contradicting records %s" % a["id"], self.report())
+        self.assertIn("/never-say-it-twice:retire %s" % a["id"], self.report())
+        self.assertIn(b["id"], self.report())
+
+    def test_contradicting_lines_older_one_goes(self):
+        git(self.root, "init", "-q", "-b", "main")
+        commit(self.root, "CLAUDE.md", "# x\n\n- Never force-push to main.\n")
+        import tests.test_conditions as tc
+        tc.GIT_ENV["GIT_COMMITTER_DATE"] = "2030-01-01T00:00:00Z"
+        try:
+            commit(self.root, "CLAUDE.md", "# x\n\n- Never force-push to main.\n- Force-push to main is fine.\n")
+        finally:
+            del tc.GIT_ENV["GIT_COMMITTER_DATE"]
+        out = self.report()
+        self.assertIn("CLAUDE.md line 3 contradicts CLAUDE.md line 4; line 3 is the older one.", out)
+        self.assertIn("   old: - Never force-push to main.\n   new: remove", out)
+
+    def test_long_lines_and_long_files(self):
+        long_line = "- " + "Keep handlers thin and move logic into services. " * 4 + "Name files after what they export."
+        self.claude_md("# x\n\n" + long_line + "\n" + "".join("- note %d\n" % i for i in range(160)))
+        out = self.report()
+        self.assertIn("CLAUDE.md line 3 is %d characters (over 200): split it." % len(long_line), out)
+        self.assertIn("   new: - Keep handlers thin and move logic into services.", out)
+        self.assertIn("CLAUDE.md is 163 lines (over 150)", out)
+
+    def test_dead_pointer_with_a_rename_from_git(self):
+        git(self.root, "init", "-q", "-b", "main")
+        commit(self.root, "Makefile", "test:\n\techo t\n")
+        commit(self.root, "CLAUDE.md", "# x\n\nBefore pushing, run make test.\n")
+        commit(self.root, "Makefile", "check:\n\techo t\n")
+        out = self.report()
+        self.assertIn("   old: Before pushing, run make test.\n   new: Before pushing, run make check.", out)
+        git(self.root, "mv", "Makefile", "Makefile.keep")
+        os.makedirs(os.path.join(self.root, "scripts"))
+        commit(self.root, "scripts/deploy.sh")
+        commit(self.root, "CLAUDE.md", "# x\n\nDeploy with `scripts/deploy.sh`.\n")
+        git(self.root, "mv", "scripts", "bin")
+        git(self.root, "commit", "-q", "-m", "move")
+        self.assertIn("   old: Deploy with `scripts/deploy.sh`.\n   new: Deploy with `bin/deploy.sh`.", self.report())
+
+
+class ProposeTest(TidyCase):
+    def propose(self, line):
+        proc = run_hook("tidy.py", {}, self.root, ["--propose"], stdin=line)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_a_contradicting_line_replaces_the_old_one(self):
+        self.claude_md()
+        out = self.propose("Use pnpm, not npm")
+        self.assertIn("Replace the line it contradicts; do not add a second one:\n   CLAUDE.md line 4\n"
+                      "   old: - Use yarn to install dependencies.\n   new: - Use pnpm to install dependencies.", out)
+
+    def test_a_line_already_there_and_a_new_one(self):
+        self.claude_md()
+        self.assertIn("line 5 already says this", self.propose("never commit directly to main"))
+        self.assertIn("add it as a new line after line 13:\n   new: - Rebase before merging.",
+                      self.propose("- Rebase before merging."))
+
+
+class SessionStartTidyTest(TidyCase):
+    def start(self):
+        return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def test_runs_when_the_store_changed_and_prints_findings_only(self):
+        self.claude_md()
+        self.assertNotIn("Tidy:", self.start())
+        rec = self.decide("Use pnpm, not npm")
+        out = self.start()
+        self.assertIn('- Tidy: CLAUDE.md line 4 contradicts record %s "Use pnpm, not npm" (person, ' % rec["id"], out)
+        self.assertIn('Propose: replace "- Use yarn to install dependencies." with "- Use pnpm to install '
+                      'dependencies.".', out)
+        self.assertNotIn("Tidy:", self.start())  # nothing changed since
+
+    def test_at_most_ten_lines(self):
+        self.claude_md("# x\n\n" + "".join("- Never commit file%d.txt to the repo, ever, please.\n" % (i % 2)
+                                           for i in range(30)))
+        lines = [l for l in self.start().splitlines() if l.startswith("- Tidy:")]
+        self.assertEqual(len(lines), 10)
+        self.assertIn("more; run /never-say-it-twice:tidy", lines[-1])
+
+
+class ClaudeMdGuardTest(TidyCase):
+    def test_appending_a_contradicting_line_is_refused_with_the_old_line_quoted(self):
+        path = self.claude_md()
+        out = self.pre("Edit", {"file_path": path, "old_string": "- Indent with 2 spaces.\n",
+                                "new_string": "- Indent with 2 spaces.\n- Use pnpm to install dependencies.\n"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn('line 4 says otherwise and would stay: "- Use yarn to install dependencies."',
+                      out["permissionDecisionReason"])
+        self.assertIn('edit it from "- Use yarn to install dependencies." to "- Use pnpm to install dependencies."',
+                      out["permissionDecisionReason"])
+
+    def test_replacing_the_line_is_fine(self):
+        path = self.claude_md()
+        self.assertEqual(self.pre("Edit", {"file_path": path, "old_string": "- Use yarn to install dependencies.",
+                                           "new_string": "- Use pnpm to install dependencies."}), {})
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": CLAUDE_MD.replace("yarn", "pnpm")}), {})
+
+    def test_a_repeated_line_is_refused(self):
+        path = self.claude_md()
+        out = self.pre("Edit", {"file_path": path, "old_string": "## Testing\n",
+                                "new_string": "## Testing\n- Never commit directly to main.\n"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("line 5 already says this", out["permissionDecisionReason"])
+
+    def test_other_files_are_not_guarded(self):
+        self.claude_md()
+        path = self.claude_md("- Use yarn\n", rel="docs/notes.md")
+        self.assertEqual(self.pre("Edit", {"file_path": path, "old_string": "- Use yarn\n",
+                                           "new_string": "- Use yarn\n- Use pnpm\n"}), {})
+
+    def test_tidy_runs_without_a_prompt(self):
+        script = os.path.join(hooklib.plugin_root() if os.environ.get("CLAUDE_PLUGIN_ROOT") else
+                              os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "tidy.py")
+        ok = ['python3 "%s"' % script, 'python3 "%s" --propose <<\'LINE\'\n- Use pnpm\nLINE' % script]
+        bad = ['python3 "%s"; rm -rf x' % script, 'python3 "%s" --propose <<\'LINE\'\nLINE\nrm x\nLINE' % script]
+        for command in ok:
+            self.assertEqual(self.pre("Bash", {"command": command}).get("permissionDecision"), "allow", command)
+        for command in bad:
+            self.assertNotEqual(self.pre("Bash", {"command": command}).get("permissionDecision"), "allow", command)
+
+
+class PromptInstructionTest(TidyCase):
+    def test_only_when_the_prompt_is_about_claude_md(self):
+        say = lambda prompt: self.hook("prompt_submit.py", {"prompt": prompt})
+        self.assertIn("--propose", say("make that permanent in CLAUDE.md"))
+        self.assertIn("never add a second line that says otherwise", say("add it to the project instructions for good"))
+        self.assertNotIn("--propose", say("run the tests"))
+
+
+if __name__ == "__main__":
+    unittest.main()

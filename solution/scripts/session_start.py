@@ -6,7 +6,9 @@ entirely; scopes.py brings each one back at its moment.
 Before that, it checks what may have changed since the last session:
 - a record whose `until` condition is now true is retired (the record file stays; its rule file goes);
 - a record, or a line of the project's CLAUDE.md, that points at a path, script, make target or command that is
-  no longer there is flagged as possibly stale. Records are marked stale; CLAUDE.md is never changed here."""
+  no longer there is flagged as possibly stale. Records are marked stale; CLAUDE.md is never changed here;
+- when a record or CLAUDE.md changed since the last time, tidy.py's findings (duplicates, contradictions, long
+  lines), at most ten lines, each with the exact edit to propose."""
 import os
 import sys
 
@@ -18,6 +20,7 @@ import retire  # noqa: E402
 import scopes  # noqa: E402
 import stale  # noqa: E402
 import store  # noqa: E402
+import tidy  # noqa: E402
 
 MAX_LINES = 60
 MAX_NOTICES = 8
@@ -60,8 +63,12 @@ def check_stale(root, project):
         lines.append('Possibly stale: %s ("%s"): %s. Confirm or retire with %s %s.'
                      % (rec["id"], store._one_line(rec["what"], 80), sentences, retire.COMMAND, rec["id"]))
     for rel, number, line, sentences in stale.check_claude_md(root, project):
-        lines.append('Possibly stale: %s line %d ("%s"): %s. Propose the edit to the person; change %s only if '
-                     "they accept." % (rel, number, store._one_line(line, 100), "; ".join(sentences), rel))
+        original = tidy._original_line(root, rel, number) or line
+        _, _, _, new = tidy.dead_pointer_proposal(root, rel, number, original, stale.missing(
+            stale.references(original, root), project), project)
+        edit = ('replacing it with "%s"' % new.strip()) if new else "the edit"
+        lines.append('Possibly stale: %s line %d ("%s"): %s. Propose %s to the person; change %s only if they '
+                     "accept." % (rel, number, store._one_line(line, 100), "; ".join(sentences), edit, rel))
     return lines
 
 
@@ -77,21 +84,41 @@ def changes(root):
     if len(lines) > MAX_NOTICES:
         lines = lines[:MAX_NOTICES] + ["… and %d more; run %s to list the stale records."
                                        % (len(lines) - MAX_NOTICES, retire.COMMAND)]
+    try:
+        lines += tidy.session_start_lines(root)  # only when the store or CLAUDE.md changed; at most ten lines
+    except Exception as err:
+        sys.stderr.write("never-say-it-twice: tidy skipped (%s)\n" % err.__class__.__name__)
     return lines
+
+
+def in_claude_md_lines(root, records):
+    """{record id: CLAUDE.md line number} for project-wide records that CLAUDE.md already states."""
+    out = {}
+    lines = [line for rel, text in tidy.claude_md_files(root) for line in tidy.rule_lines(rel, text)]
+    for rec in records:
+        for line in lines:
+            if tidy.relation(line.body, rec["what"]) == "duplicate":
+                out[rec["id"]] = line.number
+                break
+    return out
 
 
 def build(root, notices=()):
     store.ensure_store(root)
     active = store.load_records(root, status="active")
     wide = [r for r in active if not scopes.is_scoped(r)]
-    scoped = len(active) - len(wide)
+    scoped_count = len(active) - len(wide)
+    in_claude_md = in_claude_md_lines(root, wide)
+    wide = [r for r in wide if r["id"] not in in_claude_md]
+    scoped = scoped_count
     out = ["# Project memory (never-say-it-twice)", STORE_LINE, ""]
     if notices:
-        out.append("Since the last session (tell the person about these in your first reply, one short line each):")
+        out.append("Since the last session (tell the person about these in your first reply, one short line each; "
+                   "propose CLAUDE.md edits as quoted, and make one only when they accept it):")
         out.extend("- " + line for line in notices)
         out.append("")
     if not wide:
-        out.append("No project-wide records yet." if not scoped else "No project-wide records.")
+        out.append("No project-wide records yet." if not (scoped or in_claude_md) else "No other project-wide records.")
     else:
         wide.sort(key=lambda r: (store.KINDS.index(r["kind"]), r["id"]))
         out.append("Project-wide records (they hold everywhere in this project; follow them):")
@@ -104,6 +131,10 @@ def build(root, notices=()):
             shown += 1
         if shown < len(wide):
             out.append("- … %d more in .claude/memory/index.md: read it when one may matter" % (len(wide) - shown))
+    if in_claude_md:
+        out.append("%s already in CLAUDE.md, so not repeated here (%s)." % (
+            "1 record is" if len(in_claude_md) == 1 else "%d records are" % len(in_claude_md),
+            ", ".join("%s: line %d" % pair for pair in sorted(in_claude_md.items()))))
     if scoped:
         out.append("")
         out.append("%d more %s only to certain folders, tasks or commands; the plugin shows each one when it "

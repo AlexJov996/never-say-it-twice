@@ -4,9 +4,7 @@ A Claude Code plugin that gives Claude a project memory. It keeps what was agree
 stops applying, brings each rule back only where it belongs, learns from what went wrong, keeps `CLAUDE.md` short,
 and blocks an action when a written rule keeps getting broken.
 
-> Work in progress: "remember what was agreed, and why", "know when a rule stops applying", "apply a rule only where
-> it belongs" and "learn from what went wrong" work; "keep the instructions clean" and "stop a rule being broken
-> again" are being built.
+> Work in progress: five of the six jobs work; "stop a rule being broken again" is being built.
 > The challenge brief this answers is in [docs/challenge-brief.md](docs/challenge-brief.md).
 
 ## Install
@@ -25,7 +23,9 @@ Or try it from a clone, on another project: `./try-plugin ~/some-project`.
 | Session start | Creates `.claude/memory/` if missing, then gives Claude the index and, in full, every project-wide record (what, why, who said it and when). Records scoped to paths come back only where they apply. |
 | Session start, before that | Every active record's `until` is checked. When it is now true the record is retired (its file stays, its `.claude/rules` file goes, `log.md` says why) and Claude is told: "Retired `<id>`: `<what>`, because `<condition>` is now true." Then every active record and every line of the project's `CLAUDE.md` is checked for what it points at: paths, `package.json` scripts (`npm run x`, `pnpm x`), make targets (`make test`) and commands. A record pointing at something gone is marked `stale`; a `CLAUDE.md` line is only listed, with the edit to propose: `CLAUDE.md` is never changed by the plugin. Claude passes these on in its first reply. |
 | Every prompt | Adds a short standing instruction with a filled-in record template: when the person states a decision, preference, rule or reason, Claude saves a record before answering, with their exact words. No reason given: Claude saves it and asks why in one question. |
-| Claude saves a record | Claude pipes the template into `scripts/remember.py`, which scrubs secrets, checks every field, writes `records/<id>.md`, supersedes an older record about the same subject and rebuilds the index. The PreToolUse hook lets that one command shape run without a permission prompt (Claude Code protects `.claude/`, so Claude's own Write tool would have to ask). |
+| Claude saves a record | Claude pipes the template into `scripts/remember.py`, which scrubs secrets, checks every field, writes `records/<id>.md`, supersedes every older active record about the same subject (same path, command or topic words, or a different pick among alternatives such as yarn / pnpm or jest / vitest), logs both sides, prints one line saying what replaced what, and rebuilds the index. There is never more than one active record per subject. The PreToolUse hook lets that one command shape run without a permission prompt (Claude Code protects `.claude/`, so Claude's own Write tool would have to ask). |
+| Session start, when the store or `CLAUDE.md` changed | `tidy.py` runs and its findings (at most ten lines) are passed on: duplicate or contradicting records, `CLAUDE.md` lines that contradict a record or repeat each other, lines over 200 characters, `CLAUDE.md` over 150 lines. Each `CLAUDE.md` finding comes with the exact old line and the exact new line (or "remove"); nothing is applied until the person accepts. A project-wide record that `CLAUDE.md` already states is not printed a second time. |
+| The person asks to make a rule permanent in `CLAUDE.md` | Claude is told to run `tidy.py --propose` with the new line first. It finds the line the new one contradicts and proposes replacing it, quoting it exactly ("- Use yarn to install dependencies." → "- Use pnpm to install dependencies."), instead of adding a second line. If Claude still tries to add a line to `CLAUDE.md` that contradicts or repeats one that stays, the PreToolUse hook refuses the edit and quotes the line to replace. |
 | A tool touches a file or runs a command | A record scoped with `applies.paths` (globs like `src/api/**`) or `applies.tools` (like `Bash:psql*`) is added as context for that tool call, once per session. With both set, both must match. Nothing scoped is shown at session start or written to `CLAUDE.md`. |
 | A prompt names a task | A record whose `applies.tasks` words appear in the prompt comes with it, once per session. |
 | A Bash command fails | Kept as a pending failure in `.claude/memory/.pending/` (command and the first error lines, scrubbed). Claude Code reports a non-zero exit as `PostToolUseFailure`; for `cmd 2>&1 \| tail` it reports success, so there the output is read for error lines. |
@@ -36,6 +36,7 @@ Commands:
 
 - `/never-say-it-twice:remember <text>`: save a record by hand.
 - `/never-say-it-twice:recall [words]`: show the records that match (all active ones without words).
+- `/never-say-it-twice:tidy`: the full tidy report, with every proposed `CLAUDE.md` edit as old line / new line.
 - `/never-say-it-twice:retire <id> [reason]`: retire a record that no longer holds; `<id> keep` keeps one flagged
   as possibly stale (and stops flagging it for what was missing); no arguments lists the stale ones.
 
@@ -73,8 +74,8 @@ Everything goes inside the project you use it on, never inside the plugin:
 Also, for every active record scoped to paths, a native Claude Code rule, `.claude/rules/<id>.md`, with a
 `paths:` frontmatter list: Claude Code loads it by itself when it works on a matching file. It is removed when the
 record is retired or superseded. The plugin only touches rule files that carry its marker line. Per-session
-delivery markers (`.claude/memory/.delivered/`), pending failures (`.claude/memory/.pending/`) and the paths seen
-present (`.claude/memory/.seen`) are kept out of git by the store's own `.gitignore`.
+delivery markers (`.claude/memory/.delivered/`), pending failures (`.claude/memory/.pending/`), the paths seen
+present (`.claude/memory/.seen`) and tidy's last-run stamp (`.claude/memory/.tidy`) are kept out of git by the store's own `.gitignore`.
 
 A record's frontmatter holds exactly: `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`,
 `source.who` (person | claude | tool-output, never a name or email), `source.when` (UTC), `source.session`,

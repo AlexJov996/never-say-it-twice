@@ -32,7 +32,7 @@ def take_in_record(hook_input):
                           "template (YAML frontmatter between --- lines)." % (os.path.basename(path), err)}
     note = "never-say-it-twice: %s record %s." % ("saved" if is_new else "updated", rec["id"])
     if old is not None:
-        note += " It replaces %s (%s), now marked superseded." % (old["id"], store._one_line(old["what"], 80))
+        note += " " + store.replaced_line(rec)
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
 
 
@@ -56,8 +56,8 @@ def learn_from_bash(hook_input):
     learned = failures.learn_from_success(root, command, session_id)
     if not learned:
         return None
-    note = " ".join("never-say-it-twice learned from the failure and saved %s: %s." % (r["id"], r["what"])
-                    for r in learned)
+    note = " ".join(("never-say-it-twice learned from the failure and saved %s: %s. %s" % (
+        r["id"], r["what"], store.replaced_line(r))).strip() for r in learned)
     return {"hookSpecificOutput": {"hookEventName": hook_input.get("hook_event_name") or "PostToolUse",
                                    "additionalContext": note}}
 

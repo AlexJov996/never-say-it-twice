@@ -146,6 +146,7 @@ GITIGNORE = (
     ".delivered/\n"
     ".pending/\n"
     ".seen\n"
+    ".tidy\n"
     ".lock\n"
     ".tmp-*\n"
 )
@@ -531,20 +532,38 @@ def add_record(root, rec, supersedes=None):
             append_log(root, "updated", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
             rebuild_index(root)
             return rec, None
-        old = None
+        olds = []
         if supersedes:
-            old = next((r for r in records if r["id"] == supersedes and r["status"] == "active"), None)
-        if old is None:
-            old = find_same_subject(root, rec, records)
+            olds = [r for r in records if r["id"] == supersedes and r["status"] == "active"]
+        olds += [r for r in find_all_same_subject(rec, records) if r not in olds]
         rec = write_record(root, rec)
-        append_log(root, "added", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
-        if old is not None:
-            old["status"] = "superseded"
-            old["superseded_by"] = rec["id"]
-            write_record(root, old)
-            append_log(root, "superseded", old["id"], "by " + rec["id"])
+        _supersede(root, rec, olds, "added")
         rebuild_index(root)
-        return rec, old
+        return rec, (olds[0] if olds else None)
+
+
+def _supersede(root, rec, olds, event):
+    """Log the new record ("added ... replaces X") and mark each old one superseded by it ("superseded X by Y")."""
+    note = "%s: %s" % (rec["kind"], rec["what"])
+    if olds:
+        note += " (replaces %s)" % ", ".join(o["id"] for o in olds)
+    append_log(root, event, rec["id"], note)
+    for old in olds:
+        old["status"] = "superseded"
+        old["superseded_by"] = rec["id"]
+        write_record(root, old)
+        append_log(root, "superseded", old["id"], "by %s: %s" % (rec["id"], rec["what"]))
+    rec["_replaced"] = olds  # for replaced_line(); _clean() leaves it out of any later write
+
+
+def replaced_line(rec):
+    """One line saying what the record replaced, or "" when it replaced nothing."""
+    olds = rec.get("_replaced") or []
+    if not olds:
+        return ""
+    return "never-say-it-twice: %s replaces %s, now superseded." % (
+        '%s ("%s")' % (rec["id"], _one_line(rec["what"], 80)),
+        " and ".join('%s ("%s")' % (o["id"], _one_line(o["what"], 80)) for o in olds))
 
 
 def logged_ids(root, event="added"):
@@ -577,21 +596,16 @@ def register_written(root, path):
         if stem != rec["id"] and os.path.abspath(path) != record_path(root, rec["id"]):
             os.unlink(path)
         is_new = rec["id"] not in logged_ids(root)
-        old = None
+        olds = []
         if rec["status"] != "active" and rec["id"] not in logged_ids(root, rec["status"]):
             note = ("by " + rec["superseded_by"]) if rec["superseded_by"] else "marked by hand"
             append_log(root, rec["status"], rec["id"], note)
         if is_new:
-            append_log(root, "added", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
             if rec["status"] == "active":
-                old = find_same_subject(root, rec, [r for r in load_records(root) if r["id"] != rec["id"]])
-            if old is not None:
-                old["status"] = "superseded"
-                old["superseded_by"] = rec["id"]
-                write_record(root, old)
-                append_log(root, "superseded", old["id"], "by " + rec["id"])
+                olds = find_all_same_subject(rec, [r for r in load_records(root) if r["id"] != rec["id"]])
+            _supersede(root, rec, olds, "added")
         rebuild_index(root)
-        return rec, old, is_new
+        return rec, (olds[0] if olds else None), is_new
 
 
 def retire(root, rec_id, reason="", status="retired"):
@@ -727,6 +741,62 @@ def topic_words(text):
     return words
 
 
+# Tools that stand in for one another: choosing one is choosing against the others. "Use yarn" and "use pnpm" are
+# the same subject (which package manager) though they share no word. (group words, a word one text must also have)
+ALTERNATIVES = (
+    ({"npm", "yarn", "pnpm", "bun"}, None),
+    ({"pip", "poetry", "uv", "pipenv", "pdm", "conda"}, None),
+    ({"jest", "vitest", "mocha", "jasmine", "ava"}, None),
+    ({"pytest", "unittest", "nose", "nose2"}, None),
+    ({"webpack", "vite", "rollup", "esbuild", "parcel", "turbopack"}, None),
+    ({"prettier", "biome", "dprint"}, None),
+    ({"black", "yapf", "autopep8"}, None),
+    ({"tabs", "spaces"}, None),
+    ({"camelcase", "snake_case", "pascalcase", "kebab"}, None),
+    ({"typescript", "javascript"}, None),
+    ({"prisma", "drizzle", "typeorm", "sequelize", "knex", "sqlalchemy"}, None),
+    ({"docker", "podman"}, None),
+    ({"mysql", "postgres", "postgresql", "sqlite", "mongodb"}, None),
+    ({"single", "double"}, "quote"),
+    ({"rebase", "squash"}, "merge"),
+)
+_NEGATORS = {"not", "never", "no", "dont", "avoid", "without", "instead", "over", "than", "stop", "nor", "except",
+             "drop", "dropped", "replace", "replaced", "away"}
+
+
+def choices(text):
+    """{group index: (chosen words, rejected words)} for the ALTERNATIVES the text names. A word is rejected when
+    a negating word comes up to three words before it: "use pnpm, not npm", "prefer vitest over jest"."""
+    words = re.findall(r"[a-z0-9_]+", text.lower().replace("'", "").replace("-case", "case"))
+    words = ["postgres" if w == "postgresql" else ("tabs" if w == "tab" else ("spaces" if w == "space" else w))
+             for w in words]
+    out = {}
+    for index, (group, needs) in enumerate(ALTERNATIVES):
+        if needs and not any(w.startswith(needs) for w in words):
+            continue
+        chosen, rejected = set(), set()
+        for i, word in enumerate(words):
+            if word in group:
+                (rejected if _NEGATORS & set(words[max(0, i - 3):i]) else chosen).add(word)
+        if chosen or rejected:
+            out[index] = (chosen - rejected, rejected)
+    return out
+
+
+def choice_relation(text_a, text_b):
+    """"same" when both choose the same alternative, "conflict" when they choose differently (or one rejects
+    what the other chooses), None when they name no common group of alternatives."""
+    a, b = choices(text_a), choices(text_b)
+    relation = None
+    for index in set(a) & set(b):
+        (chosen_a, rejected_a), (chosen_b, rejected_b) = a[index], b[index]
+        if (chosen_a & rejected_b) or (chosen_b & rejected_a) or (chosen_a and chosen_b and not chosen_a & chosen_b):
+            return "conflict"
+        if chosen_a & chosen_b or rejected_a & rejected_b:
+            relation = "same"
+    return relation
+
+
 def subject(rec):
     applies = rec["applies"]
     return ({normalise_path(p) for p in applies["paths"] if p.strip()},
@@ -746,6 +816,11 @@ def same_subject_score(a, b):
                   for tool_a, cmd_a in commands_a for tool_b, cmd_b in commands_b)
     if commands_a and commands_b and not related:
         return 0.0  # rules about different commands
+    if bool(commands_a) != bool(commands_b) and "failure" in (a.get("kind"), b.get("kind")):
+        return 0.0  # what a command taught (`pnpm test`, not `npm test`) stands beside the person's decision
+    if not commands_a and not commands_b and (not (paths_a or paths_b) or paths_a & paths_b) \
+            and choice_relation(a["what"], b["what"]):
+        return 0.9  # "use yarn" / "use pnpm": the same choice made again (a failure about a command stays apart)
     if related:
         threshold = 0.5  # "git push --force" and "git push --force origin feature/*": same if the topic agrees
     elif paths_a or paths_b:
@@ -768,6 +843,13 @@ def same_subject_score(a, b):
     if score < threshold or (len(shared) < 2 and smaller > 2):
         return 0.0
     return score
+
+
+def find_all_same_subject(candidate, records):
+    """Every active record about the same thing as candidate, closest first."""
+    scored = [(same_subject_score(candidate, r), r["id"], r) for r in records
+              if r["status"] == "active" and r["id"] != candidate.get("id")]
+    return [r for score, _, r in sorted(scored, key=lambda t: (-t[0], t[1])) if score > 0]
 
 
 def find_same_subject(root, candidate, records=None):

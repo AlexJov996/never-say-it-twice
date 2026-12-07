@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Keep the instructions clean: find duplicates, contradictions, dead pointers and bloat in the project memory and
+the project's CLAUDE.md, and propose exact edits. It never changes CLAUDE.md: the person accepts a proposal, then
+Claude makes it.
+
+    tidy.py                  the full report
+    tidy.py --propose        (the new CLAUDE.md line on stdin) where that line should go: in place of the line it
+                             contradicts or repeats, quoted exactly, or as a new line when nothing conflicts
+    tidy.py --session-start  the findings in one line each, at most ten, and only when the store or CLAUDE.md
+                             changed since the last run (used by the SessionStart hook)
+
+What it reports:
+- records on one subject (duplicates), and records that contradict each other (one says do, the other don't, or
+  they choose different tools: "use yarn" / "use pnpm");
+- CLAUDE.md lines that contradict a record, repeat a scoped one (it is shown where it applies), or repeat or
+  contradict each other;
+- CLAUDE.md lines over 200 characters, and CLAUDE.md over 150 lines;
+- pointers to files, scripts, make targets or commands that are gone, in CLAUDE.md and in records.
+"""
+import collections
+import hashlib
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import conditions  # noqa: E402
+import retire  # noqa: E402
+import scopes  # noqa: E402
+import stale  # noqa: E402
+import store  # noqa: E402
+
+MAX_LINE = 200
+MAX_FILE_LINES = 150
+SESSION_START_LINES = 10
+COMMAND = "/never-say-it-twice:tidy"
+
+Line = collections.namedtuple("Line", "file number text body")
+# kind: duplicate | contradiction | long-line | dead-pointer | too-long. proposal: None or (file, number, old, new)
+# where new is None to remove the line.
+Finding = collections.namedtuple("Finding", "kind summary proposal")
+
+_PREFIX = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)")
+_NEGATIVE_START = re.compile(
+    r"^(?:(?:always|please|we|you|should|must|and|but|also|so|then)\s+)*(?:never|don'?t|do\s+not|avoid|no|stop|"
+    r"must\s*n[o']t|should\s*n[o']t|shall\s+not|can'?t|cannot|not)\b", re.I)
+_NEGATIVE_ANYWHERE = re.compile(r"\b(?:is|are)\s+(?:not\s+allowed|forbidden|banned|not\s+ok(?:ay)?)\b", re.I)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading CLAUDE.md
+
+
+def claude_md_files(root):
+    """[(relative name, [lines])] for the project's CLAUDE.md files that exist."""
+    out = []
+    for rel in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md")):
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+                out.append((rel, f.read().splitlines()))
+        except OSError:
+            pass
+    return out
+
+
+def body_of(text):
+    """The words of a line without its list marker, emphasis and final full stop."""
+    body = _PREFIX.sub("", text).strip()
+    body = re.sub(r"[*_]{2}", "", body)
+    return body.rstrip(" .")
+
+
+def rule_lines(rel, lines):
+    """The prose lines of a markdown file that can state a rule: not headings, code, comments, tables or blanks."""
+    out, in_fence, in_comment = [], False, False
+    for number, text in enumerate(lines, 1):
+        stripped = text.strip()
+        if re.match(r"^(```|~~~)", stripped):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if in_comment or stripped.startswith("<!--"):
+            in_comment = "-->" not in stripped
+            continue
+        if not stripped or stripped.startswith(("#", "|", ">", "<")) or re.match(r"^[-=*_]{3,}$", stripped):
+            continue
+        body = body_of(text)
+        if len(body.split()) >= 2:
+            out.append(Line(rel, number, text, body))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Two statements about the same thing
+
+
+def polarity(text):
+    """"-" for a statement that forbids ("Never force-push", "Don't use npm", "X is not allowed"), else "+"."""
+    body = body_of(text)
+    return "-" if _NEGATIVE_START.match(body) or _NEGATIVE_ANYWHERE.search(body) else "+"
+
+
+def _norm(text):
+    return " ".join(re.findall(r"[a-z0-9_]+", body_of(text).lower()))
+
+
+def relation(a, b):
+    """"duplicate" when two statements say the same thing, "contradiction" when they are about the same thing
+    and disagree (do / don't, or different choices among alternatives), else None."""
+    if _norm(a) == _norm(b):
+        return "duplicate"
+    choice = store.choice_relation(a, b)
+    if choice == "conflict":
+        return "contradiction"
+    words_a, words_b = store.topic_words(body_of(a)), store.topic_words(body_of(b))
+    shared = words_a & words_b
+    smaller = min(len(words_a), len(words_b))
+    if not smaller:
+        return None
+    ratio = len(shared) / float(smaller)
+    if choice == "same" and ratio >= 0.5 or len(shared) >= 2 and ratio >= 0.75:
+        # do / don't on the same thing; "don't snapshot components" and "snapshots are fine for API payloads"
+        # share too little to clash
+        return "contradiction" if polarity(a) != polarity(b) else "duplicate"
+    return None
+
+
+def _swap(line, a, b):
+    """line with the words a and b swapped, keeping each word's capitals."""
+    def fit(word, like):
+        return word.upper() if like.isupper() and len(like) > 1 else (word.capitalize() if like[:1].isupper() else word)
+    return re.sub(r"\b(%s|%s)\b" % (re.escape(a), re.escape(b)),
+                  lambda m: fit(b if m.group(1).lower() == a else a, m.group(1)), line, flags=re.I)
+
+
+def replacement(old_line, new_text):
+    """The line to put in place of old_line so that it says what new_text says. A different choice among
+    alternatives is a one-word swap ("- Use yarn to install" -> "- Use pnpm to install"); otherwise the new text
+    takes the old line's list marker and full stop."""
+    old_choices, new_choices = store.choices(old_line), store.choices(new_text)
+    for index in set(old_choices) & set(new_choices):
+        old_chosen, new_chosen = old_choices[index][0], new_choices[index][0]
+        if len(old_chosen) == 1 and len(new_chosen) == 1 and old_chosen != new_chosen:
+            swapped = _swap(old_line, next(iter(old_chosen)), next(iter(new_chosen)))
+            if store.choice_relation(swapped, new_text) != "conflict" and polarity(swapped) == polarity(new_text):
+                return swapped
+    prefix = _PREFIX.match(old_line)
+    text = new_text.strip().rstrip(".")
+    return (prefix.group(1) if prefix else "") + text + ("." if old_line.rstrip().endswith(".") else "")
+
+
+def _line_time(root, line):
+    """When the line was last changed, from git blame (seconds), or None."""
+    out = conditions.git(root, "blame", "--porcelain", "-L", "%d,%d" % (line.number, line.number), "--", line.file)
+    m = re.search(r"^committer-time (\d+)$", out or "", re.M)
+    return int(m.group(1)) if m else None
+
+
+def _quote(text, limit=90):
+    return '"%s"' % store._one_line(text, limit)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Findings
+
+
+def record_findings(records):
+    """Active records on one subject, or that contradict each other."""
+    out, seen = [], set()
+    by_time = sorted(records, key=lambda r: (r["source"]["when"], r["id"]))
+    for i, a in enumerate(by_time):
+        for b in by_time[i + 1:]:
+            same = store.same_subject_score(a, b) > 0
+            rel = relation(a["what"], b["what"])
+            scopes_apart = (a["applies"]["paths"] and b["applies"]["paths"]
+                            and not set(map(store.normalise_path, a["applies"]["paths"]))
+                            & set(map(store.normalise_path, b["applies"]["paths"])))
+            if (a["id"], b["id"]) in seen or not (same or rel) or scopes_apart:
+                continue
+            seen.add((a["id"], b["id"]))
+            kind = "contradiction" if rel == "contradiction" else "duplicate"
+            out.append(Finding(kind, "%s records %s %s and %s %s (newer): keep the newer, retire the other with "
+                                     "/never-say-it-twice:retire %s." % (
+                                         "Contradicting" if kind == "contradiction" else "Duplicate", a["id"],
+                                         _quote(a["what"], 60), b["id"], _quote(b["what"], 60), a["id"]), None))
+    return out
+
+
+def claude_md_findings(root, records, files):
+    out = []
+    lines = [line for rel, text in files for line in rule_lines(rel, text)]
+    taken = set()
+    for line in lines:
+        for rec in records:
+            rel = relation(line.body, rec["what"])
+            if not rel:
+                continue
+            taken.add((line.file, line.number))
+            if rel == "contradiction":
+                new = replacement(line.text, rec["what"])
+                out.append(Finding("contradiction", "%s line %d contradicts record %s %s (%s, %s)." % (
+                    line.file, line.number, rec["id"], _quote(rec["what"], 60), rec["source"]["who"],
+                    rec["source"]["when"][:10]), (line.file, line.number, line.text, new)))
+            elif scopes.is_scoped(rec):
+                # a rule for some folders or commands, stated for the whole project: the record already brings
+                # it back where it applies
+                out.append(Finding("duplicate", "%s line %d repeats record %s %s, which applies only to %s and is "
+                                                "shown there." % (line.file, line.number, rec["id"],
+                                                                  _quote(rec["what"], 60), store.scope_words(rec)),
+                                   (line.file, line.number, line.text, None)))
+            # A project-wide record that CLAUDE.md also states is fine: the line is what the person reads, the
+            # record keeps the why, and the session start doesn't print it twice.
+            break
+    for i, a in enumerate(lines):
+        for b in lines[i + 1:]:
+            if (b.file, b.number) in taken or (a.file, a.number) in taken:
+                continue
+            rel = relation(a.body, b.body)
+            if rel == "duplicate":
+                taken.add((b.file, b.number))
+                out.append(Finding("duplicate", "%s line %d repeats line %d." % (b.file, b.number, a.number)
+                                   if a.file == b.file else "%s line %d repeats %s line %d."
+                                   % (b.file, b.number, a.file, a.number), (b.file, b.number, b.text, None)))
+            elif rel == "contradiction":
+                time_a, time_b = _line_time(root, a), _line_time(root, b)
+                older = a if time_a is not None and time_b is not None and time_a < time_b else (
+                    b if time_a is not None and time_b is not None and time_b < time_a else None)
+                summary = "%s line %d contradicts %s line %d" % (a.file, a.number, b.file, b.number)
+                if older is None:
+                    out.append(Finding("contradiction", summary + ": ask the person which one holds, then remove "
+                                                                  "the other.", None))
+                else:
+                    taken.add((older.file, older.number))
+                    out.append(Finding("contradiction", summary + "; line %d is the older one." % older.number,
+                                       (older.file, older.number, older.text, None)))
+    for rel_file, text in files:
+        for number, line in enumerate(text, 1):
+            if len(line) > MAX_LINE and (rel_file, number) not in taken and not line.lstrip().startswith(("|", "```")):
+                parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-Z`])", body_of(line) + ".") if p.strip()]
+                prefix = _PREFIX.match(line)
+                new = None
+                if len(parts) > 1 and all(len(p) <= MAX_LINE for p in parts):
+                    new = "\n".join((prefix.group(1) if prefix else "") + p for p in parts)
+                out.append(Finding("long-line", "%s line %d is %d characters (over %d): %s." % (
+                    rel_file, number, len(line), MAX_LINE, "split it" if new else "shorten it"),
+                    (rel_file, number, line, new) if new else None))
+        if len(text) > MAX_FILE_LINES:
+            removable = sum(1 for f in out if f.proposal and f.proposal[0] == rel_file and f.proposal[3] is None)
+            out.append(Finding("too-long", "%s is %d lines (over %d)%s; move rules that hold only for some folders "
+                                           "or commands into records with /never-say-it-twice:remember." % (
+                                               rel_file, len(text), MAX_FILE_LINES,
+                                               (": the proposals here remove %d" % removable) if removable else ""),
+                               None))
+    return out
+
+
+def dead_pointer_proposal(root, rel_file, number, line, gone, project):
+    """(file, number, old, new) for a CLAUDE.md line whose pointers are gone: each renamed thing put right
+    (from git), or the line removed when something is gone with no rename to point at."""
+    new = line
+    for ref, _ in gone:
+        target = stale.renamed_to(ref, project)
+        if target is None:
+            return (rel_file, number, line, None)
+        if ref.kind == "path":
+            new = re.sub(r"(?<![\w/.-])%s(?![\w-])" % re.escape(ref.value), target, new)
+        else:
+            shown = ref.shown.replace(ref.value, target)
+            new = new.replace(ref.shown, shown) if ref.shown in new else re.sub(
+                r"\b%s\b" % re.escape(ref.value), target, new)
+    return (rel_file, number, line, new if new != line else None)
+
+
+def dead_pointer_findings(root, records, project):
+    out = []
+    for rel_file, number, shown, sentences in stale.check_claude_md(root, project):
+        original = _original_line(root, rel_file, number)
+        refs = stale.references(original if original is not None else shown, root)
+        gone = stale.missing(refs, project)
+        proposal = dead_pointer_proposal(root, rel_file, number, original, gone, project) if original else None
+        out.append(Finding("dead-pointer", "%s line %d points at what is gone: %s." % (
+            rel_file, number, "; ".join(sentences)), proposal))
+    for rec in records:
+        gone = retire.missing_for(root, rec, project)
+        if gone:
+            out.append(Finding("dead-pointer", "Record %s %s points at what is gone: %s. Retire it with "
+                                               "/never-say-it-twice:retire %s, or keep it with ... %s keep." % (
+                                                   rec["id"], _quote(rec["what"], 60),
+                                                   "; ".join(s for _, s in gone), rec["id"], rec["id"]), None))
+    for rec in store.load_records(root, status="stale"):
+        out.append(Finding("dead-pointer", "Record %s %s is marked possibly stale: retire it with "
+                                           "/never-say-it-twice:retire %s, or keep it with ... %s keep."
+                           % (rec["id"], _quote(rec["what"], 60), rec["id"], rec["id"]), None))
+    return out
+
+
+def _original_line(root, rel_file, number):
+    for rel, lines in claude_md_files(root):
+        if rel == rel_file and 0 < number <= len(lines):
+            return lines[number - 1]
+    return None
+
+
+def findings(root, dead_pointers=True):
+    records = store.load_records(root, status="active")
+    files = claude_md_files(root)
+    out = record_findings(records) + claude_md_findings(root, records, files)
+    if dead_pointers:
+        project = stale.Project(root, seen_file=os.path.join(store.memory_dir(root), ".seen"))
+        out += dead_pointer_findings(root, records, project)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Output
+
+
+def render_proposal(proposal, indent="   "):
+    rel_file, number, old, new = proposal
+    lines = ["%s%s line %d" % (indent, rel_file, number), "%sold: %s" % (indent, old)]
+    if new is None:
+        lines.append("%snew: remove" % indent)
+    else:
+        lines.extend("%snew: %s" % (indent, part) for part in new.split("\n"))
+    return lines
+
+
+def report(root):
+    found = findings(root)
+    if not found:
+        return "Nothing to tidy: no duplicates, contradictions, long lines or dead pointers."
+    out = ["%d finding%s. Proposed CLAUDE.md edits are not applied: show them to the person and make only the ones "
+           "they accept." % (len(found), "" if len(found) == 1 else "s"), ""]
+    for i, finding in enumerate(found, 1):
+        out.append("%d. %s" % (i, finding.summary))
+        if finding.proposal:
+            out.extend(render_proposal(finding.proposal))
+    return "\n".join(out)
+
+
+def one_line(finding):
+    text = finding.summary
+    if finding.proposal:
+        rel_file, number, old, new = finding.proposal
+        text += " Propose: %s %s." % ("remove" if new is None else "replace " + _quote(old, 70) + " with",
+                                      _quote(old, 70) if new is None else _quote(new.replace("\n", " / "), 90))
+    return text
+
+
+def session_start_lines(root, limit=SESSION_START_LINES):
+    """One line per finding, at most limit, when the store or CLAUDE.md changed since the last run; else []. Dead
+    pointers are left to the stale check, which runs at every session start."""
+    mark = os.path.join(store.memory_dir(root), ".tidy")
+    stamp = fingerprint(root)
+    try:
+        with open(mark, encoding="utf-8") as f:
+            if f.read().strip() == stamp:
+                return []
+    except OSError:
+        pass
+    found = findings(root, dead_pointers=False)
+    try:
+        with open(mark, "w", encoding="utf-8") as f:
+            f.write(stamp + "\n")
+    except OSError:
+        pass
+    lines = ["Tidy: " + one_line(f) for f in found]
+    if len(lines) > limit:
+        lines = lines[: limit - 1] + ["Tidy: %d more; run %s for all of them." % (len(lines) - limit + 1, COMMAND)]
+    return lines
+
+
+def fingerprint(root):
+    """Changes when a record or CLAUDE.md changes."""
+    digest = hashlib.sha1()
+    folder = store.records_dir(root)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    paths = [os.path.join(folder, n) for n in names] + [os.path.join(root, rel) for rel in
+                                                         ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md"))]
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        digest.update(("%s %d %d\n" % (path, st.st_size, st.st_mtime_ns)).encode())
+    return digest.hexdigest()
+
+
+def propose(root, new_line):
+    """Where a new CLAUDE.md line goes: in place of the line it contradicts or repeats, else as a new line."""
+    new_line = new_line.strip()
+    if not new_line:
+        return "Give the new line on stdin."
+    files = claude_md_files(root) or [("CLAUDE.md", [])]
+    for rel, lines in files:
+        for line in rule_lines(rel, lines):
+            rel_kind = relation(line.body, new_line)
+            if rel_kind == "duplicate":
+                return "\n".join(["%s line %d already says this: no change needed." % (rel, line.number),
+                                  "   old: %s" % line.text])
+            if rel_kind == "contradiction":
+                new = replacement(line.text, new_line) if not _PREFIX.match(new_line) else new_line
+                return "\n".join(["Replace the line it contradicts; do not add a second one:"]
+                                 + render_proposal((rel, line.number, line.text, new)))
+    rel, lines = files[0]
+    after = len(lines)
+    while after and not lines[after - 1].strip():
+        after -= 1
+    return "\n".join(["Nothing in %s says otherwise: add it as a new line after line %d:" % (rel, after),
+                      "   new: %s" % new_line])
+
+
+def main(argv):
+    root = store.project_root()
+    if argv[:1] == ["--propose"]:
+        text = " ".join(argv[1:]) or sys.stdin.read()
+        print(propose(root, text))
+    elif argv[:1] == ["--session-start"]:
+        print("\n".join(session_start_lines(root)))
+    else:
+        print(report(root))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

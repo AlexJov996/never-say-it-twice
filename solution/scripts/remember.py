@@ -93,7 +93,7 @@ def main(argv):
     print("never-say-it-twice: saved %s (%s): %s" % (rec["id"], rec["kind"], store._one_line(rec["what"], 120)))
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
-        print("  replaces %s (%s), now marked superseded" % (old["id"], store._one_line(old["what"], 80)))
+        print(store.replaced_line(rec))
     if note:
         print("  " + note)
     return 0

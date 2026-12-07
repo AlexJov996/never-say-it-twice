@@ -10,6 +10,10 @@ Memory guard:
   without a permission prompt. Anything else in the command and it goes through the normal permission check.
 - If Claude writes a record file (.claude/memory/records/<id>.md) with Write, Edit or MultiEdit, the new text goes
   through scrub() before it reaches disk. index.md and log.md are kept by the plugin: Claude may not edit them.
+- tidy.py (read-only) may run without a prompt, alone or with --propose and the new line in a quoted heredoc.
+
+CLAUDE.md guard: an edit that adds a line contradicting (or repeating) a line that stays is refused, with the old
+line quoted and the replacement to make instead, so CLAUDE.md never says one thing and its opposite.
 """
 import copy
 import os
@@ -21,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
+import tidy  # noqa: E402
 from scrub import scrub  # noqa: E402
 
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit")
@@ -61,6 +66,87 @@ def is_remember_command(command, plugin_root):
     # The heredoc must end only at its last line: an earlier line equal to the delimiter would end it early and
     # let the shell run whatever follows.
     return not re.search(r"(?m)^[ \t]*%s[ \t]*$" % re.escape(m.group(2)), m.group(3))
+
+
+def is_tidy_command(command, plugin_root):
+    """True when command is exactly tidy.py alone, or tidy.py --propose with a quoted heredoc."""
+    script = re.escape(os.path.join(plugin_root, "scripts", "tidy.py"))
+    call = r"""^\s*python3\s+(?:"%s"|'%s'|%s)""" % (script, script, script)
+    if re.match(call + r"\s*$", command or ""):
+        return True
+    m = re.match(call + r"""\s+--propose\s*<<-?\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1[ \t]*\n(.*)\n[ \t]*\2[ \t]*\n?\s*$""",
+                 command or "", re.S)
+    return bool(m) and not re.search(r"(?m)^[ \t]*%s[ \t]*$" % re.escape(m.group(2)), m.group(3))
+
+
+def allow_tidy(hook_input):
+    if hook_input.get("tool_name") == "Bash" and is_tidy_command(
+            (hook_input.get("tool_input") or {}).get("command"), hooklib.plugin_root()):
+        return decision("allow", "never-say-it-twice: reading the project memory and CLAUDE.md (changes nothing)")
+    return None
+
+
+def claude_md_target(hook_input):
+    """(relative name, absolute path) when the tool writes the project's CLAUDE.md, else (None, None)."""
+    tool_input = hook_input.get("tool_input") or {}
+    path = tool_input.get("file_path")
+    if hook_input.get("tool_name") not in WRITE_TOOLS or not isinstance(path, str) or not path:
+        return None, None
+    root = store.project_root(hook_input)
+    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(hook_input.get("cwd") or root, path))
+    for rel in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md")):
+        if full == os.path.realpath(os.path.join(root, rel)):
+            return rel, full
+    return None, None
+
+
+def text_after(tool_name, tool_input, before):
+    """The file's text once the Write, Edit or MultiEdit is applied (None when an edit doesn't apply)."""
+    if tool_name == "Write":
+        return tool_input.get("content") if isinstance(tool_input.get("content"), str) else None
+    edits = tool_input.get("edits") if tool_name == "MultiEdit" else [tool_input]
+    text = before
+    for e in edits or []:
+        old, new = (e or {}).get("old_string"), (e or {}).get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or (old and old not in text):
+            return None
+        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+def guard_claude_md(hook_input):
+    rel, full = claude_md_target(hook_input)
+    if rel is None:
+        return None
+    try:
+        with open(full, encoding="utf-8") as f:
+            before = f.read()
+    except OSError:
+        before = ""
+    after = text_after(hook_input.get("tool_name"), hook_input.get("tool_input") or {}, before)
+    if after is None:
+        return None
+    old_lines = tidy.rule_lines(rel, before.splitlines())
+    new_lines = tidy.rule_lines(rel, after.splitlines())
+    before_texts = {line.text.strip() for line in old_lines}
+    after_texts = {line.text.strip() for line in new_lines}
+    added = [line for line in new_lines if line.text.strip() not in before_texts]
+    staying = [line for line in old_lines if line.text.strip() in after_texts]
+    for new in added:
+        for old in staying:
+            rel_kind = tidy.relation(new.body, old.body)
+            if rel_kind == "contradiction":
+                replacement = new.text.strip() if tidy._PREFIX.match(new.text) else tidy.replacement(old.text, new.body)
+                return decision("deny", (
+                    'never-say-it-twice: this adds "%s" to %s, but line %d says otherwise and would stay: "%s". '
+                    "Replace that line instead of adding a second one: edit it from \"%s\" to \"%s\". Show the "
+                    "person the old and the new line if they haven't seen them."
+                ) % (new.text.strip(), rel, old.number, old.text.strip(), old.text, replacement))
+            if rel_kind == "duplicate":
+                return decision("deny", 'never-say-it-twice: %s line %d already says this: "%s". Leave it, or '
+                                        "change that line instead of adding another." % (rel, old.number,
+                                                                                       old.text.strip()))
+    return None
 
 
 def allow_remember(hook_input):
@@ -117,7 +203,8 @@ def scoped_context(hook_input):
 
 
 def main(hook_input):
-    result = allow_remember(hook_input) or guard_memory(hook_input)
+    result = allow_remember(hook_input) or allow_tidy(hook_input) or guard_memory(hook_input) \
+        or guard_claude_md(hook_input)
     if result is None and memory_target(hook_input)[0] is None:
         context = scoped_context(hook_input)
         if context:

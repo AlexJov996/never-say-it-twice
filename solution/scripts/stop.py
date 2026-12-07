@@ -137,8 +137,10 @@ def main(hook_input):
             records = store.load_records(root)
             added.append(rec)
     if added:
-        hooklib.emit({"systemMessage": "never-say-it-twice remembered: " + "; ".join(
-            "%s (%s)" % (store._one_line(r["what"], 60), r["id"]) for r in added)})
+        lines = ["never-say-it-twice remembered: " + "; ".join(
+            "%s (%s)" % (store._one_line(r["what"], 60), r["id"]) for r in added)]
+        lines += [store.replaced_line(r) for r in added if store.replaced_line(r)]
+        hooklib.emit({"systemMessage": "\n".join(lines)})
 
 
 if __name__ == "__main__":
