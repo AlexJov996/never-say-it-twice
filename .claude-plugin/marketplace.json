@@ -1,11 +1,15 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "AlexJov996" },
+  "owner": {
+    "name": "AlexJov996"
+  },
+  "description": "never-say-it-twice: a project memory plugin for Claude Code.",
   "plugins": [
     {
       "name": "never-say-it-twice",
       "source": "./solution",
-      "description": "Project memory for Claude Code: keeps what was agreed and why, retires stale rules, and brings each rule back where it belongs."
+      "description": "Project memory for Claude Code: remembers what was agreed and why, retires rules that stop applying, brings each rule back only where it belongs, learns from failed commands, keeps CLAUDE.md clean, and blocks a rule that keeps being broken.",
+      "version": "1.0.0"
     }
   ]
 }

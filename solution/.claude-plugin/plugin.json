@@ -1,9 +1,10 @@
 {
   "name": "never-say-it-twice",
-  "version": "0.1.0",
-  "description": "Project memory for Claude Code: keeps what was agreed and why, retires stale rules, and brings each rule back where it belongs.",
-  "author": { "name": "AlexJov996" },
+  "version": "1.0.0",
+  "description": "Project memory for Claude Code: remembers what was agreed and why, retires rules that stop applying, brings each rule back only where it belongs, learns from failed commands, keeps CLAUDE.md clean, and blocks a rule that keeps being broken.",
+  "author": {
+    "name": "AlexJov996"
+  },
   "hooks": "./hooks/hooks.json",
-  "commands": "./commands/",
-  "skills": "./skills/"
+  "commands": "./commands/"
 }

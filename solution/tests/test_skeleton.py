@@ -16,8 +16,12 @@ class SkeletonTest(unittest.TestCase):
     def test_manifest_points_at_folders(self):
         manifest = load(".claude-plugin/plugin.json")
         self.assertEqual(manifest["name"], "never-say-it-twice")
-        for field in ("hooks", "commands", "skills"):
-            self.assertTrue(os.path.exists(os.path.join(ROOT, manifest[field])), field)
+        self.assertEqual(manifest["version"], "1.0.0")
+        for field in ("hooks", "commands", "skills", "agents"):
+            if field in manifest:
+                self.assertTrue(os.path.exists(os.path.join(ROOT, manifest[field])), field)
+        self.assertIn("hooks", manifest)
+        self.assertIn("commands", manifest)
 
     def test_hooks_has_one_entry_per_event(self):
         hooks = load("hooks/hooks.json")["hooks"]
