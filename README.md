@@ -4,7 +4,6 @@ A Claude Code plugin that gives Claude a project memory. It keeps what was agree
 stops applying, brings each rule back only where it belongs, learns from what went wrong, keeps `CLAUDE.md` short,
 and blocks an action when a written rule keeps getting broken.
 
-> Work in progress: five of the six jobs work; "stop a rule being broken again" is being built.
 > The challenge brief this answers is in [docs/challenge-brief.md](docs/challenge-brief.md).
 
 ## Install
@@ -28,6 +27,8 @@ Or try it from a clone, on another project: `./try-plugin ~/some-project`.
 | The person asks to make a rule permanent in `CLAUDE.md` | Claude is told to run `tidy.py --propose` with the new line first. It finds the line the new one contradicts and proposes replacing it, quoting it exactly ("- Use yarn to install dependencies." → "- Use pnpm to install dependencies."), instead of adding a second line. If Claude still tries to add a line to `CLAUDE.md` that contradicts or repeats one that stays, the PreToolUse hook refuses the edit and quotes the line to replace. |
 | A tool touches a file or runs a command | A record scoped with `applies.paths` (globs like `src/api/**`) or `applies.tools` (like `Bash:psql*`) is added as context for that tool call, once per session. With both set, both must match. Nothing scoped is shown at session start or written to `CLAUDE.md`. |
 | A prompt names a task | A record whose `applies.tasks` words appear in the prompt comes with it, once per session. |
+| A call went through that a "never" / "don't" rule forbids | PostToolUse matches the finished call against every active record with `applies.tools` or `applies.paths` whose `what` forbids something ("Never …", "Don't …", "… is forbidden"). A match is a breach: `breaches` goes up by one, `log.md` gets the session id and what was run, and Claude is told to say so. At two breaches the record's `enforce` becomes `block`. A failed call (`PostToolUseFailure`) is not a breach. |
+| A call would break a blocking rule | PreToolUse denies it (`permissionDecision: deny`). The reason quotes the rule's what, why and the person's own words, says how often it was broken, and names `/never-say-it-twice:unblock <id>`. `log.md` gets "Blocked Bash \`git push -f origin main\` because of rule-…". A rule with `enforce: remind` keeps adding its reminder instead. |
 | A Bash command fails | Kept as a pending failure in `.claude/memory/.pending/` (command and the first error lines, scrubbed). Claude Code reports a non-zero exit as `PostToolUseFailure`; for `cmd 2>&1 \| tail` it reports success, so there the output is read for error lines. |
 | A different form of it works | Same script or subcommand word, different command (`npm test` failed, `pnpm test` worked): a `failure` record "Use `pnpm test`, not `npm test`", why = the error, `source.who: tool-output`, scoped to the failing command (`Bash:npm test*`) and its script word as a task. It comes back with a prompt about that task, and right before the failing command. Claude is also told to save what it learns from a failure itself. |
 | End of each turn | The Stop hook reads the transcript since the last saved record and saves any decision-shaped statement by the person ("we decided", "always", "never", "from now on", "use X not Y", "don't", "because") that Claude missed. |
@@ -36,9 +37,19 @@ Commands:
 
 - `/never-say-it-twice:remember <text>`: save a record by hand.
 - `/never-say-it-twice:recall [words]`: show the records that match (all active ones without words).
+- `/never-say-it-twice:unblock <id> [reason]`: a blocking rule goes back to reminding and its breaches to 0 (the
+  reason is logged), for when the person decides the block is wrong. No arguments lists the blocking rules.
 - `/never-say-it-twice:tidy`: the full tidy report, with every proposed `CLAUDE.md` edit as old line / new line.
 - `/never-say-it-twice:retire <id> [reason]`: retire a record that no longer holds; `<id> keep` keeps one flagged
   as possibly stale (and stops flagging it for what was missing); no arguments lists the stale ones.
+
+Matching a command to a rule is code, never a judgment call. A pattern like `Bash:git push --force*` is read word
+by word, the way the shell reads the command (quotes respected; `VAR=x`, `sudo`, `env` dropped; `bash -c "…"` looked
+inside; each `;`, `&&`, `|` part on its own). The program and subcommand (`git push`) must be the command's first
+words, and every later word (`--force*`, a glob) must come after them in order. So `git push origin main --force`
+and `cd repo && git push --force` match, and `git push origin main`, `git commit -m "… git push --force …"` and
+`echo git push --force` never do. A rule scoped only to paths (`dist/**`, by glob) is about changing those files, so
+only Write, Edit, MultiEdit and NotebookEdit can break it, or Read when the rule says "read".
 
 `until` forms the plugin checks (anything else is "unknown", which never retires a record):
 

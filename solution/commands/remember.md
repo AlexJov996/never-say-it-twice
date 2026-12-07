@@ -31,7 +31,8 @@ RECORD
 
 kind is decision | rule | fact | failure | preference. Fill `applies` (paths: globs, tasks: words of the prompts it
 is for, tools: patterns like "Bash:git push --force*") and `until` (a condition, or never) only if the text says
-where or until when it holds; `enforce: block` only if it says this must never happen. The script fills in the
+where or until when it holds; `enforce: block` only if it asks for the action to be blocked outright (a "never" rule starts as remind; the
+plugin blocks it by itself once it has been broken twice). The script fills in the
 id and the time. If they gave no reason, save it anyway, then ask for the reason in one short question.
 
 Then reply with what the script printed, nothing more.

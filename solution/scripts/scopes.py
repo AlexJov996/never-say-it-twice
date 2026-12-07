@@ -8,6 +8,7 @@ Python 3.9+, standard library only.
 """
 import os
 import re
+import fnmatch
 import shlex
 
 import store
@@ -118,9 +119,82 @@ def command_parts(command):
     return parts
 
 
+_WRAPPERS = {"sudo", "command", "env", "time", "nohup", "exec", "nice", "builtin"}
+_OPERATORS = {";", "&&", "||", "|", "&", "|&", ";;", "(", ")", "\n"}
+
+
+def simple_commands(command, depth=0):
+    """The simple commands of a shell command line, each as a list of words, read the way the shell reads them:
+    quotes respected, so text inside a quoted argument is never taken for a command of its own. Leading VAR=value
+    assignments and wrappers (sudo, env, time, nohup...) are dropped, and `bash -c "..."` is looked inside.
+    None when the line can't be parsed (unbalanced quotes): such a line matches nothing."""
+    if not isinstance(command, str) or depth > 2:
+        return None
+    try:
+        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"  # as in bash: a word starting with # starts a comment
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    out, words = [], []
+    for token in tokens + [";"]:
+        if token in _OPERATORS or (token and set(token) <= set(";&|()")):
+            while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in _WRAPPERS):
+                words = words[1:]
+            if len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c":
+                inner = simple_commands(words[2], depth + 1)
+                if inner:
+                    out.extend(inner)
+            elif words:
+                out.append(words)
+            words = []
+        else:
+            words.append(token)
+    return out
+
+
 def _command_match(pattern, command):
-    regex = re.compile("^" + ".*".join(re.escape(p) for p in pattern.strip().split("*")) + "$", re.S)
-    return any(regex.match(part) for part in command_parts(command))
+    """Deterministic match of a pattern like "git push --force*" against a command line. The pattern's leading
+    words (the program and its subcommands, up to the first one starting with "-") must be the command's first
+    words, in place (the program also by its base name: /usr/bin/git is git); every later pattern word must
+    come after them, in order. Each word is a glob ("--force*" also takes --force-with-lease). So
+    "git push origin main --force" matches, and "git push origin main", "git commit -m 'git push --force'" and
+    "echo git push --force" do not. A pattern that is only "*" matches every command."""
+    pattern_words = pattern.split()
+    if pattern_words and pattern_words[-1] == "*":
+        pattern_words = pattern_words[:-1]
+    if not pattern_words:
+        return True
+    lead = []
+    for word in pattern_words:
+        if word.startswith("-"):
+            break
+        lead.append(word)
+    rest = pattern_words[len(lead):]
+    for words in simple_commands(command) or []:
+        if len(words) < len(lead):
+            continue
+        ok = True
+        for i, p in enumerate(lead):
+            word = words[i]
+            if not (fnmatch.fnmatchcase(word, p) or (i == 0 and "/" not in p
+                                                       and fnmatch.fnmatchcase(os.path.basename(word), p))):
+                ok = False
+                break
+        if not ok:
+            continue
+        position = len(lead)
+        for p in rest:
+            while position < len(words) and not fnmatch.fnmatchcase(words[position], p):
+                position += 1
+            if position == len(words):
+                ok = False
+                break
+            position += 1
+        if ok:
+            return True
+    return False
 
 
 def tool_matches(rec, tool_name, tool_input, rel_paths):

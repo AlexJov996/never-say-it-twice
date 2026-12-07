@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """PreToolUse hook.
 
+Blocked rules: a call that matches a record with enforce "block" (a "never" rule broken twice, or one the person
+said must never happen) is denied, with the rule's what, why and the person's words as the reason, and the block
+is logged: "Blocked <tool> <input summary> because of <id>." Matching is enforce.py's: word by word on the command,
+glob on the path.
+
 Scoped records: when a tool call touches a file that matches a record's applies.paths, or runs a command that
 matches its applies.tools, the record (what, why, source) is added as context, at most once per session.
 
@@ -22,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import enforce  # noqa: E402
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
@@ -180,6 +186,20 @@ def guard_memory(hook_input):
     return decision("allow", "never-say-it-twice: writing a project memory record (secrets removed)", tool_input)
 
 
+def block_rules(hook_input):
+    """Deny a call that breaks a blocking rule, and log it."""
+    if memory_target(hook_input)[0] is not None:
+        return None
+    records = enforce.blocking(hook_input)
+    if not records:
+        return None
+    root = store.project_root(hook_input)
+    tool_name = hook_input.get("tool_name") or "tool"
+    store.log_block(root, tool_name, enforce.summary(tool_name, hook_input.get("tool_input"), root),
+                    [r["id"] for r in records])
+    return decision("deny", enforce.deny_reason(records))
+
+
 def scoped_context(hook_input):
     """Context text for the active records scoped to the paths or command of this tool call, each at most once
     per session; None when nothing new applies."""
@@ -204,7 +224,7 @@ def scoped_context(hook_input):
 
 def main(hook_input):
     result = allow_remember(hook_input) or allow_tidy(hook_input) or guard_memory(hook_input) \
-        or guard_claude_md(hook_input)
+        or block_rules(hook_input) or guard_claude_md(hook_input)
     if result is None and memory_target(hook_input)[0] is None:
         context = scoped_context(hook_input)
         if context:

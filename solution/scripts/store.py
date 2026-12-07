@@ -620,6 +620,58 @@ def retire(root, rec_id, reason="", status="retired"):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Breaches and blocks
+
+BLOCK_AT = 2  # breaches after which a rule stops reminding and starts blocking
+
+
+def record_breach(root, rec_id, session, action):
+    """Count one breach of a rule: breaches + 1, logged with the session and what was run. At BLOCK_AT the rule's
+    enforce becomes block. Returns the record as stored."""
+    with _locked(root):
+        rec = get_record(root, rec_id)
+        if rec is None:
+            raise KeyError("no record %r" % rec_id)
+        rec["breaches"] = int(rec["breaches"] or 0) + 1
+        switched = rec["breaches"] >= BLOCK_AT and rec["enforce"] != "block"
+        if switched:
+            rec["enforce"] = "block"
+        rec = write_record(root, rec)
+        append_log(root, "breach", rec_id, "session %s ran %s (breach %d)" % (session or "-", action, rec["breaches"]))
+        if switched:
+            append_log(root, "enforce-block", rec_id, "broken %d times: from now on it blocks instead of reminding"
+                       % rec["breaches"])
+        rebuild_index(root)
+        return rec
+
+
+def log_block(root, tool_name, action, rec_ids):
+    """Append "Blocked <tool> <input summary> because of <id>." to log.md."""
+    for rec_id in rec_ids:
+        _check_id(rec_id)
+    path = os.path.join(memory_dir(root), "log.md")
+    if not os.path.exists(path):
+        _write_text(path, LOG_HEADER)
+    _append_text(path, "- %s Blocked %s %s because of %s.\n" % (
+        now_utc(), tool_name, _one_line(scrub(action), 200), ", ".join(rec_ids)))
+
+
+def unblock(root, rec_id, reason=""):
+    """The person decided the rule is wrong to block: enforce back to remind, breaches back to 0."""
+    with _locked(root):
+        rec = get_record(root, rec_id)
+        if rec is None:
+            raise KeyError("no record %r" % rec_id)
+        before = (rec["enforce"], rec["breaches"])
+        rec["enforce"], rec["breaches"] = "remind", 0
+        rec = write_record(root, rec)
+        append_log(root, "unblocked", rec_id, "was %s with %d breaches%s" % (before[0], before[1],
+                                                                            ("; " + reason) if reason else ""))
+        rebuild_index(root)
+        return rec, before
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # index.md
 
 

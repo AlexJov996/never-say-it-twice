@@ -85,10 +85,13 @@ TEMPLATE_NOTES = (
     "Leave applies empty when it holds everywhere; fill it only when they said where, for which task or for which "
     "command it holds (a scoped record is shown only there): applies.paths: globs like \"src/api/**\"; "
     "applies.tasks: words of the prompts it is for; "
-    'applies.tools: patterns like "Bash:git push --force*" or "Edit". '
+    'applies.tools: patterns like "Bash:git push --force*" or "Edit" (matched word by word: the program and '
+    "subcommand first, then each other word in order, anywhere after; for a never-rule list each spelling, like "
+    '"Bash:git push --force*" and "Bash:git push -f*"). '
     "until: when it stops holding, if they said so, in a form the plugin checks at each session start (" +
     conditions.FORMS_HELP + "); else never. "
-    "enforce: block only when they say it must never happen."
+    "enforce: remind, even for a never-rule (the plugin makes it block by itself once it has been broken twice); "
+    "block only when they ask for it to be blocked outright."
 )
 
 
