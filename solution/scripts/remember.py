@@ -23,6 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import conditions  # noqa: E402
 import store  # noqa: E402
 
 
@@ -56,6 +57,26 @@ def complete(data):
     return rec
 
 
+def settle_until(rec, root):
+    """Check the until condition now. Returns a note for Claude, or "". "until file src/legacy exists", saved while
+    src/legacy exists, can only mean "while it exists", so it is turned around (to "file src/legacy gone"; the same
+    for "contains"). Any other condition that is already true is kept, with a warning."""
+    until = rec["until"]
+    result = conditions.evaluate(until, root)
+    if result.state == conditions.UNKNOWN and conditions.parse(until)[0] is None:
+        return ('note: until "%s" is not a condition the plugin can check, so the record holds until retired by '
+                "hand. Forms it checks: %s." % (result.condition, conditions.FORMS_HELP))
+    if result.state != conditions.MET:
+        return ""
+    turned = conditions.opposite(until) if conditions.parse(until)[0] in ("exists", "contains") else None
+    if turned and conditions.evaluate(turned, root).state == conditions.NOT_MET:
+        rec["until"] = turned
+        return ('note: until "%s" is already true now, so it was saved as until "%s": the record holds while it '
+                "is so, and is retired when that changes." % (result.condition, turned))
+    return ('warning: until "%s" is already true now, so the record will be retired at the next session start. If '
+            "that is not what was meant, save it again with the same id and a corrected until." % result.condition)
+
+
 def main(argv):
     supersedes = None
     if len(argv) >= 2 and argv[0] == "--supersedes":
@@ -63,7 +84,9 @@ def main(argv):
     try:
         rec = complete(parse(sys.stdin.read()))
         store.validate(rec)
-        rec, old = store.add_record(store.project_root(), rec, supersedes=supersedes)
+        root = store.project_root()
+        note = settle_until(rec, root)
+        rec, old = store.add_record(root, rec, supersedes=supersedes)
     except ValueError as err:
         sys.stderr.write("never-say-it-twice: record not saved: %s\n" % err)
         return 1
@@ -71,6 +94,8 @@ def main(argv):
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
         print("  replaces %s (%s), now marked superseded" % (old["id"], store._one_line(old["what"], 80)))
+    if note:
+        print("  " + note)
     return 0
 
 

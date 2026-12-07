@@ -8,6 +8,7 @@ import sys
 import time
 import traceback
 
+import conditions
 import store
 
 
@@ -84,8 +85,9 @@ TEMPLATE_NOTES = (
     "Leave applies empty when it holds everywhere; fill it only when they said where, for which task or for which "
     "command it holds (a scoped record is shown only there): applies.paths: globs like \"src/api/**\"; "
     "applies.tasks: words of the prompts it is for; "
-    'applies.tools: patterns like "Bash:git push --force*" or "Edit". until: a condition code can check '
-    '(like "branch redesign is merged" or "file src/old.js is gone"), or never. '
+    'applies.tools: patterns like "Bash:git push --force*" or "Edit". '
+    "until: when it stops holding, if they said so, in a form the plugin checks at each session start (" +
+    conditions.FORMS_HELP + "); else never. "
     "enforce: block only when they say it must never happen."
 )
 

@@ -1,11 +1,14 @@
 """Find decision-shaped statements in what the person wrote, without a model call.
 
-find_decisions(text) returns one dict per statement: kind, what, why and said (the exact words, as written).
+find_decisions(text) returns one dict per statement: kind, what, why, said (the exact words, as written) and
+until (a condition conditions.py can check, lifted out of what, or "never").
 It is deliberately cautious: questions, "I don't know"-style sentences and short fragments are not decisions.
 
 Python 3.9+, standard library only.
 """
 import re
+
+import conditions
 
 _I = re.IGNORECASE
 
@@ -88,6 +91,17 @@ def split_reason(sentence):
     return s, ""
 
 
+def split_until(text):
+    """("Keep the v1 client", "branch redesign merged") from "keep the v1 client until branch redesign is merged",
+    when the condition is one conditions.py can check; else (text, "never")."""
+    m = re.search(r"[\s,]+(?:until|till|unless and until)\s+(.+)$", text, _I)
+    if m:
+        form, _ = conditions.parse(m.group(1))
+        if form not in (None, "never"):
+            return text[: m.start()].strip(), conditions.clean(m.group(1))
+    return text, "never"
+
+
 def clean_what(text):
     for pattern in _LEAD_INS:
         text = pattern.sub("", text).strip()
@@ -96,7 +110,7 @@ def clean_what(text):
 
 
 def find_decisions(text):
-    """Decision-shaped statements in text: [{kind, what, why, said}]. A following sentence that gives the reason
+    """Decision-shaped statements in text: [{kind, what, why, said, until}]. A following sentence that gives the reason
     ("Because ...") becomes the why, and is part of said."""
     found = []
     parts = sentences(text or "")
@@ -114,7 +128,8 @@ def find_decisions(text):
                          flags=_I).rstrip(".!")
             said = sentence + " " + parts[i + 1]
             i += 1
+        head, until = split_until(head)
         what = clean_what(head) or clean_what(sentence)
-        found.append({"kind": kind, "what": what, "why": why, "said": said})
+        found.append({"kind": kind, "what": what, "why": why, "said": said, "until": until})
         i += 1
     return found

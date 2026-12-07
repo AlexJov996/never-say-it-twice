@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """SessionStart hook: create the memory store if it is missing, then print (as context for Claude) the full
 what / why / source of every active project-wide record. Scoped records (paths, tasks or tools) are left out
-entirely; scopes.py brings each one back at its moment."""
+entirely; scopes.py brings each one back at its moment.
+
+Before that, it checks what may have changed since the last session:
+- a record whose `until` condition is now true is retired (the record file stays; its rule file goes);
+- a record, or a line of the project's CLAUDE.md, that points at a path, script, make target or command that is
+  no longer there is flagged as possibly stale. Records are marked stale; CLAUDE.md is never changed here."""
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import conditions  # noqa: E402
 import hooklib  # noqa: E402
+import retire  # noqa: E402
 import scopes  # noqa: E402
+import stale  # noqa: E402
 import store  # noqa: E402
 
 MAX_LINES = 60
+MAX_NOTICES = 8
 
 STORE_LINE = (
     "The project memory lives in .claude/memory/: index.md (one line per active record), records/<id>.md (one "
@@ -20,12 +29,67 @@ STORE_LINE = (
 )
 
 
-def build(root):
+def retire_due(root):
+    """Retire every active record whose until condition is now true. One line per record retired."""
+    lines = []
+    for rec in store.load_records(root, status="active"):
+        result = conditions.evaluate(rec["until"], root)
+        if result.state == conditions.MET:
+            store.retire(root, rec["id"], "until %s: now true" % result.condition)
+            lines.append("Retired %s: %s, because %s is now true."
+                         % (rec["id"], store._one_line(rec["what"], 100), result.condition))
+    return lines
+
+
+def check_stale(root, project):
+    """Flag records and CLAUDE.md lines that point at something no longer there. A record flagged before whose
+    references are all back is made active again. One line per finding."""
+    lines = []
+    for rec in store.load_records(root):
+        if rec["status"] not in ("active", "stale"):
+            continue
+        gone = retire.missing_for(root, rec, project)
+        if not gone:
+            if rec["status"] == "stale" and rec["id"] in store.logged_ids(root, "stale"):
+                store.update_field(root, rec["id"], "status", "active")
+                store.append_log(root, "restored", rec["id"], "what it points at is there again")
+            continue
+        sentences = "; ".join(sentence for _, sentence in gone)
+        if rec["status"] == "active":
+            store.retire(root, rec["id"], sentences, status="stale")
+        lines.append('Possibly stale: %s ("%s"): %s. Confirm or retire with %s %s.'
+                     % (rec["id"], store._one_line(rec["what"], 80), sentences, retire.COMMAND, rec["id"]))
+    for rel, number, line, sentences in stale.check_claude_md(root, project):
+        lines.append('Possibly stale: %s line %d ("%s"): %s. Propose the edit to the person; change %s only if '
+                     "they accept." % (rel, number, store._one_line(line, 100), "; ".join(sentences), rel))
+    return lines
+
+
+def changes(root):
+    """The lines about retired and possibly stale things, for the top of the printout."""
+    lines = retire_due(root)
+    try:
+        project = stale.Project(root, seen_file=os.path.join(store.memory_dir(root), ".seen"))
+        lines += check_stale(root, project)
+        project.save_seen()
+    except Exception as err:  # the stale check is a nicety: never let it cost the memory printout
+        sys.stderr.write("never-say-it-twice: stale check skipped (%s)\n" % err.__class__.__name__)
+    if len(lines) > MAX_NOTICES:
+        lines = lines[:MAX_NOTICES] + ["… and %d more; run %s to list the stale records."
+                                       % (len(lines) - MAX_NOTICES, retire.COMMAND)]
+    return lines
+
+
+def build(root, notices=()):
     store.ensure_store(root)
     active = store.load_records(root, status="active")
     wide = [r for r in active if not scopes.is_scoped(r)]
     scoped = len(active) - len(wide)
     out = ["# Project memory (never-say-it-twice)", STORE_LINE, ""]
+    if notices:
+        out.append("Since the last session (tell the person about these in your first reply, one short line each):")
+        out.extend("- " + line for line in notices)
+        out.append("")
     if not wide:
         out.append("No project-wide records yet." if not scoped else "No project-wide records.")
     else:
@@ -51,7 +115,8 @@ def main(hook_input):
     root = store.project_root(hook_input)
     if hook_input.get("source") in ("compact", "clear"):
         scopes.forget_delivered(root, hook_input.get("session_id"))  # the context lost what was shown
-    sys.stdout.write(build(root) + "\n")
+    store.ensure_store(root)
+    sys.stdout.write(build(root, changes(root)) + "\n")
 
 
 if __name__ == "__main__":

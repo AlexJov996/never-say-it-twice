@@ -145,6 +145,7 @@ GITIGNORE = (
     "# never-say-it-twice: per-session and lock files, not project memory\n"
     ".delivered/\n"
     ".pending/\n"
+    ".seen\n"
     ".lock\n"
     ".tmp-*\n"
 )

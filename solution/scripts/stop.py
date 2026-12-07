@@ -131,7 +131,8 @@ def main(hook_input):
             if already_recorded(found, records, session_id):
                 continue
             rec = store.new_record(found["kind"], found["what"], why=found["why"], who="person",
-                                   said=found["said"], session=session_id, when=utc_seconds(timestamp))
+                                   said=found["said"], session=session_id, when=utc_seconds(timestamp),
+                                   until=found.get("until") or "never")
             rec, _ = store.add_record(root, rec)
             records = store.load_records(root)
             added.append(rec)
