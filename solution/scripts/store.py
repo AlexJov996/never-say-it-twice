@@ -23,7 +23,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 
-from scrub import REMOVED, scrub
+from scrub import REMOVED, env_secrets, scrub
 
 KINDS = ("decision", "rule", "fact", "failure", "preference")
 STATUSES = ("active", "retired", "superseded", "stale")
@@ -101,9 +101,21 @@ def now_utc():
 # The only two ways this module writes to disk. Both scrub.
 
 
+def _project_of(path):
+    """The project folder a store path belongs to (the folder holding .claude/), or None."""
+    parts = os.path.abspath(path).split(os.sep)
+    if ".claude" in parts:
+        return os.sep.join(parts[:len(parts) - 1 - parts[::-1].index(".claude")]) or os.sep
+    return os.path.dirname(os.path.abspath(path))  # CLAUDE.md sits in the project folder itself
+
+
+def _scrub_for(path, text):
+    return scrub(text, env_secrets(_project_of(path)))
+
+
 def _write_text(path, text):
-    """Write text to path atomically, after scrubbing it."""
-    text = scrub(text)
+    """Write text to path atomically, after scrubbing it (also of the values in the project's .env files)."""
+    text = _scrub_for(path, text)
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".md")
@@ -119,7 +131,7 @@ def _write_text(path, text):
 
 def _append_text(path, text):
     """Append text to path, after scrubbing it. One write call, so short lines from parallel hooks don't interleave."""
-    text = scrub(text)
+    text = _scrub_for(path, text)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -145,6 +157,7 @@ GITIGNORE = (
     "# never-say-it-twice: per-session and lock files, not project memory\n"
     ".delivered/\n"
     ".pending/\n"
+    ".capture/\n"
     ".seen\n"
     ".tidy\n"
     ".lock\n"

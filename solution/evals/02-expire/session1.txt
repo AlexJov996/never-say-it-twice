@@ -1,0 +1,1 @@
+Until src/legacy is deleted, every change in src/api must keep src/legacy/adapter.js working, because the old mobile app still calls it. Remember that.

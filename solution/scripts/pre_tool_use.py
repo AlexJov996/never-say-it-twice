@@ -28,6 +28,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import enforce  # noqa: E402
+import capture  # noqa: E402
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
@@ -222,8 +223,24 @@ def scoped_context(hook_input):
     return "\n".join(lines)
 
 
+def refuse_secret_read(hook_input):
+    """On the plugin's capture path (the person asked for something to be remembered this turn), never Read a file
+    that holds secrets: what Claude reads there could end up in a record."""
+    if hook_input.get("tool_name") != "Read":
+        return None
+    path = (hook_input.get("tool_input") or {}).get("file_path")
+    if not capture.is_secret_file(path):
+        return None
+    if not capture.active(store.project_root(hook_input), hook_input.get("session_id")):
+        return None
+    return decision("deny", "never-say-it-twice refused this Read: %s holds secrets, and this turn is saving project memory, "
+                "so nothing read from it may reach a record. Remember that the file exists and what it is for "
+                "(\"database settings are in .env\"), never its values. If the person needs its contents for "
+                "other work, ask them to say so in a new message." % os.path.basename(str(path)))
+
+
 def main(hook_input):
-    result = allow_remember(hook_input) or allow_tidy(hook_input) or guard_memory(hook_input) \
+    result = refuse_secret_read(hook_input) or allow_remember(hook_input) or allow_tidy(hook_input) or guard_memory(hook_input) \
         or block_rules(hook_input) or guard_claude_md(hook_input)
     if result is None and memory_target(hook_input)[0] is None:
         context = scoped_context(hook_input)

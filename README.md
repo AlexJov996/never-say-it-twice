@@ -96,8 +96,23 @@ A record's frontmatter holds exactly: `id`, `kind` (decision | rule | fact | fai
 
 **No secrets are kept.** Every write goes through `scrub()` (`solution/scripts/scrub.py`), which replaces API keys,
 tokens, private keys, passwords in URLs, `Bearer` tokens, `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` values and
-`.env`-style lines with `[removed]`. The tests plant every kind of secret in every field and check that none of
-it reaches disk.
+`.env`-style lines with `[removed]`. Two safety nets sit behind that:
+
+- **Long values.** Any line with `=` followed by more than 16 characters of mixed letters and digits is dropped,
+  whatever the name. In a record's field (`what: …`), the name stays and the rest of the line goes.
+- **Values from `.env`.** Values in the project's `.env` files whose name says secret (`DB_PASSWORD`, `API_KEY`), or
+  that look random, are removed wherever they show up, also in plain words ("the password is …").
+
+While a turn is saving memory (the person asked for something to be remembered), PreToolUse refuses any Read of
+`.env*`, `*.pem`, `credentials*` or `.netrc`. A record may say the file exists and what it is for, never what is in
+it. The tests plant every kind of secret in every field and check that none of it reaches disk.
+`solution/tests/e2e_secrets.sh` does the same end to end, in a real `claude -p` session (see `solution/evals/README.md`).
+
+## Scenario evals
+
+`solution/evals/run.sh` runs one two-session scenario per job in a fresh project, with the try-plugin flags, and
+checks the store and the second session's answer. Results go to `solution/evals/runs.jsonl`; see
+`solution/evals/README.md` for the scenarios and the latest result.
 
 ## Network calls
 

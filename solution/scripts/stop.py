@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import decisions  # noqa: E402
+import capture  # noqa: E402
 import hooklib  # noqa: E402
 import store  # noqa: E402
 
@@ -119,6 +120,7 @@ def utc_seconds(timestamp):
 def main(hook_input):
     if hook_input.get("stop_hook_active"):
         return
+    capture.clear(store.project_root(hook_input), hook_input.get("session_id"))
     entries = read_transcript(hook_input.get("transcript_path"))
     if not entries:
         return

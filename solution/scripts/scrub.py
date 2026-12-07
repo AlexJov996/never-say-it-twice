@@ -42,7 +42,7 @@ _VALUE = r"""(?:\[removed\]|"[^"\n]*"|'[^'\n]*'|["'][^\n]*|[^\s"'\\,;&)}\]<>]+)"
 _AUTHORIZATION = re.compile(
     r"""(?i)(authorization["']?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?""" + _VALUE)
 
-# --password hunter2, --api-key=xxx
+# --password s3cret, --api-key=xxx
 _CLI_FLAG = re.compile(
     r"""(?i)(?<![A-Za-z0-9_-])(--?[a-z0-9-]*(?:password|passwd|token|secret|api-?key)[a-z0-9-]*(?:=|\s+))"""
     + _VALUE)
@@ -51,6 +51,7 @@ _CLI_FLAG = re.compile(
 # "client_secret": "...", password: ... Any name with KEY in capitals counts too (STRIPE_KEY=).
 _SECRET_NAME = (r"(?:(?i:[a-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|token|passw(?:or)?d"
                 r"|pwd|credentials?)[a-z0-9_]*)|[A-Z0-9_]*KEY[A-Z0-9_]*)")
+_SECRET_NAME_ONLY = re.compile(_SECRET_NAME)
 _KEY_VALUE = re.compile(r"""(?<![A-Za-z0-9_])(""" + _SECRET_NAME + r"""["']?\s*[=:]\s*)""" + _VALUE)
 
 # A line that looks like it came from a .env file: NAME=value, maybe after "export".
@@ -60,11 +61,64 @@ _ENV_LINE = re.compile(r"^([ \t]*(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*)
 _EXPORT = re.compile(r"(?<![A-Za-z0-9_])(export[ \t]+[A-Za-z_][A-Za-z0-9_]*=)" + _VALUE)
 
 
-def scrub(text):
-    """Return text with every secret replaced by [removed]. Anything that is not a string comes back unchanged."""
+# A line holding "=" followed by a long value of mixed letters and digits (more than 16 characters): whatever its
+# name, that is most likely a key or token, so the whole line goes. A line that starts with a field name
+# ("what: ...", "- said: ...") keeps the name, so a record stays readable; the rest of the line goes.
+_LONG_VALUE = re.compile(r"""=[ \t]*["']?(?=[A-Za-z0-9+/_.~-]*[A-Za-z])(?=[A-Za-z0-9+/_.~-]*[0-9])[A-Za-z0-9+/_.~-]{17,}""")
+_FIELD_PREFIX = re.compile(r"^([ \t]*(?:- )?[A-Za-z_][A-Za-z0-9_.-]*:[ \t])")
+
+
+def _drop_long_value_lines(text):
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if _LONG_VALUE.search(line):
+            m = _FIELD_PREFIX.match(line)
+            lines[i] = (m.group(1) if m else "") + REMOVED
+    return "\n".join(lines)
+
+
+# Values from the project's .env files: a value whose name says it is a secret (DB_PASSWORD=s3cret), or that
+# looks random, is removed wherever it appears, also in plain words ("the password is s3cret").
+_ENV_FILES = (".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging")
+_ENV_ASSIGN = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*?)[ \t]*$")
+
+
+def env_secrets(root):
+    """The secret-looking values in root's .env files (the files themselves are never copied anywhere)."""
+    import os
+    found = []
+    if not root:
+        return found
+    for name in _ENV_FILES:
+        path = os.path.join(root, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = _ENV_ASSIGN.match(line)
+            if not m:
+                continue
+            key, value = m.group(1), m.group(2).strip().strip("'\"")
+            if len(value) < 4 or value == REMOVED:
+                continue
+            randomish = len(value) >= 8 and re.search(r"[A-Za-z]", value) and re.search(r"[0-9]", value)
+            if _SECRET_NAME_ONLY.fullmatch(key) or randomish:
+                found.append(value)
+    return sorted(set(found), key=len, reverse=True)
+
+
+def scrub(text, secrets=()):
+    """Return text with every secret replaced by [removed]. Anything that is not a string comes back unchanged.
+    secrets: exact values to remove too (env_secrets(root) gives the ones in the project's .env files)."""
     if not isinstance(text, str) or not text:
         return text
+    for value in secrets or ():
+        if value and value != REMOVED:
+            text = text.replace(value, REMOVED)
     text = _PRIVATE_KEY.sub(REMOVED, text)
+    text = _drop_long_value_lines(text)
     text = _URL_CREDENTIALS.sub(lambda m: m.group(1) + REMOVED + "@", text)
     text = _TOKENS.sub(REMOVED, text)
     text = _BEARER.sub(lambda m: m.group(1) + REMOVED, text)

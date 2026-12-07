@@ -1,0 +1,1 @@
+A rule for src/api only: every handler validates its input with zod before it touches the database, because unvalidated input caused an outage. It does not apply to the web code in src/web. Remember it.

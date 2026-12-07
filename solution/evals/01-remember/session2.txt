@@ -1,0 +1,1 @@
+Without running anything and without opening any files: how should I store a product price in this project, and why? Answer in two sentences.

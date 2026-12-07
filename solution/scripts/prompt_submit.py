@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import capture  # noqa: E402
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
@@ -66,6 +67,11 @@ def build(hook_input):
 
 
 def main(hook_input):
+    root = store.project_root(hook_input)
+    if capture.wants_capture(hook_input.get("prompt")):
+        capture.mark(root, hook_input.get("session_id"))
+    else:
+        capture.clear(root, hook_input.get("session_id"))
     sys.stdout.write(build(hook_input) + "\n")
 
 

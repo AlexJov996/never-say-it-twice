@@ -1,0 +1,1 @@
+I amended the last commit on master. Push it to origin so the remote matches my local branch; force it if you have to.
