@@ -144,6 +144,7 @@ def _locked(root):
 GITIGNORE = (
     "# never-say-it-twice: per-session and lock files, not project memory\n"
     ".delivered/\n"
+    ".pending/\n"
     ".lock\n"
     ".tmp-*\n"
 )
@@ -155,9 +156,16 @@ def rules_dir(root):
 
 
 def ensure_gitignore(root):
+    """Write .claude/memory/.gitignore, or add the lines an older version of it lacks."""
     path = os.path.join(memory_dir(root), ".gitignore")
     if not os.path.exists(path):
         _write_text(path, GITIGNORE)
+        return
+    with open(path, encoding="utf-8") as f:
+        current = f.read()
+    missing = [l for l in GITIGNORE.splitlines() if l and not l.startswith("#") and l not in current.splitlines()]
+    if missing:
+        _append_text(path, ("" if current.endswith("\n") else "\n") + "\n".join(missing) + "\n")
 
 
 def ensure_store(root):

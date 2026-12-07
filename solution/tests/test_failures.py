@@ -1,0 +1,152 @@
+"""Learn from what went wrong: a failing Bash command, then a different form that works."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import failures  # noqa: E402
+import store  # noqa: E402
+from tests.secrets import SECRETS  # noqa: E402
+from tests.test_hooks import SESSION, read, run_hook  # noqa: E402
+
+NPM_ERROR = ("Exit code 1\n\n> proj@1.0.0 test\n> node check.js\n\n"
+             "Error: this project uses pnpm, npm breaks the lockfile. Run: pnpm test\n    at foo (check.js:1)")
+
+
+class CommandTest(unittest.TestCase):
+    def d(self, command):
+        return failures.describe_command(command)
+
+    def test_describe(self):
+        self.assertEqual(self.d("npm test")["pattern"], "npm test")
+        self.assertEqual(self.d("cd /tmp/proj && npm test 2>&1")["text"], "npm test")
+        self.assertEqual(self.d("npm run build -- --prod")["pattern"], "npm run build")
+        self.assertEqual(self.d("CI=1 pnpm test")["text"], "pnpm test")
+        self.assertIn("build", self.d("./scripts/build.sh --fast")["subjects"])
+
+    def test_nothing_to_learn_from(self):
+        for command in ("ls /nope", "grep -r foo .", "npm test | xargs echo", "cd src", "", None):
+            with self.subTest(command):
+                self.assertIsNone(self.d(command))
+
+    def test_same_subject(self):
+        same = failures.same_subject
+        self.assertTrue(same(self.d("npm test"), self.d("pnpm test")))
+        self.assertTrue(same(self.d("./build.sh"), self.d("bash build.sh")))
+        self.assertTrue(same(self.d("python manage.py migrate"), self.d("python3 manage.py migrate")))
+        self.assertFalse(same(self.d("git push"), self.d("git pull")))
+        self.assertFalse(same(self.d("npm test"), self.d("npm test")))
+        self.assertFalse(same(self.d("npm test"), self.d("make lint")))
+
+    def test_error_lines_skip_the_npm_banner(self):
+        self.assertEqual(failures.error_lines(NPM_ERROR),
+                         ["Error: this project uses pnpm, npm breaks the lockfile. Run: pnpm test"])
+
+
+class LearnTest(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-fail-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def post(self, command, error=None, stderr="", stdout="ok", session=SESSION):
+        data = {"session_id": session, "cwd": self.root, "tool_name": "Bash", "tool_input": {"command": command}}
+        if error is not None:
+            data.update(hook_event_name="PostToolUseFailure", error=error, is_interrupt=False)
+        else:
+            data.update(hook_event_name="PostToolUse", tool_response={"stdout": stdout, "stderr": stderr})
+        proc = run_hook("post_tool_use.py", data, self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def pre(self, command, session):
+        proc = run_hook("pre_tool_use.py", {"session_id": session, "cwd": self.root, "tool_name": "Bash",
+                                            "tool_input": {"command": command}}, self.root)
+        return proc.stdout
+
+    def test_failure_then_working_form_writes_a_record(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.assertEqual(len(failures.load_pending(self.root)), 1)
+        self.assertEqual(store.load_records(self.root), [])
+        out = self.post("pnpm test")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["kind"], "failure")
+        self.assertEqual(rec["what"], "Use `pnpm test`, not `npm test`")
+        self.assertEqual(rec["why"], "Error: this project uses pnpm, npm breaks the lockfile. Run: pnpm test")
+        self.assertEqual(rec["source"]["who"], "tool-output")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:npm test*"])
+        self.assertEqual(rec["applies"]["tasks"], ["test"])
+        self.assertIn(rec["id"], json.loads(out)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(failures.load_pending(self.root), [])
+        self.assertIn(".pending/", read(os.path.join(store.memory_dir(self.root), ".gitignore")))
+
+    def test_the_record_comes_back_before_the_same_mistake(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.post("pnpm test")
+        out = self.pre("cd /somewhere && npm test", session="next-session")
+        self.assertIn("Use `pnpm test`, not `npm test`", out)
+        self.assertEqual(self.pre("ls", session="other-session"), "")
+        prompt = run_hook("prompt_submit.py", {"session_id": "third", "cwd": self.root,
+                                               "prompt": "run the tests please"}, self.root).stdout
+        self.assertIn("Use `pnpm test`, not `npm test`", prompt)
+
+    def test_same_command_working_later_teaches_nothing(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.post("npm test")
+        self.assertEqual(store.load_records(self.root), [])
+        self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_unrelated_success_keeps_the_failure_pending(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.post("make lint")
+        self.assertEqual(store.load_records(self.root), [])
+        self.assertEqual(len(failures.load_pending(self.root)), 1)
+
+    def test_failure_hidden_by_a_pipe_into_tail(self):
+        # Claude Code reports "npm test 2>&1 | tail -40" as a success: tail exited 0.
+        self.post("npm test 2>&1 | tail -40", stdout="> proj@1.0.0 test\nError: fixtures need the pnpm store. "
+                                                     "Run: pnpm test")
+        [item] = failures.load_pending(self.root)
+        self.assertEqual(item["command"], "npm test")
+        self.post("pnpm test 2>&1 | tail -40", stdout="3 tests passed")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["what"], "Use `pnpm test`, not `npm test`")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:npm test*"])
+
+    def test_nothing_added_when_a_record_already_covers_the_command(self):
+        store.add_record(self.root, store.new_record("failure", "Run tests with pnpm", who="claude",
+                                                     tools=["Bash:npm test*"]))
+        self.post("npm test", error=NPM_ERROR)
+        self.post("pnpm test")
+        self.assertEqual(len(store.load_records(self.root)), 1)
+        self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_stderr_failure_with_exit_zero(self):
+        self.post("yarn build", stderr="bash: yarn: command not found")
+        self.assertEqual(len(failures.load_pending(self.root)), 1)
+
+    def test_no_learning_twice(self):
+        for _ in range(2):
+            self.post("npm test", error=NPM_ERROR)
+            self.post("pnpm test")
+        self.assertEqual(len(store.load_records(self.root)), 1)
+
+    def test_no_secret_in_pending_or_record(self):
+        text, secret = SECRETS["TOKEN="]
+        self.post("TOKEN=%s ./deploy.sh" % secret, error="Exit code 1\nError: " + text)
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn(secret, read(os.path.join(folder, name)))
+        self.post("bash deploy.sh --staging")
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn(secret, read(os.path.join(folder, name)))
+
+
+if __name__ == "__main__":
+    unittest.main()

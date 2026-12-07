@@ -4,7 +4,7 @@ import os
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
+EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"]
 
 
 def load(rel):
@@ -24,6 +24,10 @@ class SkeletonTest(unittest.TestCase):
         self.assertEqual(sorted(hooks), sorted(EVENTS))
         for event in EVENTS:
             self.assertIsInstance(hooks[event], list, event)
+            for group in hooks[event]:
+                for hook in group["hooks"]:
+                    script = hook["command"].split("${CLAUDE_PLUGIN_ROOT}/", 1)[1].split('"', 1)[0]
+                    self.assertTrue(os.path.isfile(os.path.join(ROOT, script)), hook["command"])
 
 
 if __name__ == "__main__":

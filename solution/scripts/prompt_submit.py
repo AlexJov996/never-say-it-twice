@@ -21,7 +21,11 @@ INSTRUCTION = (
     "exact words (leave out any secret); what is the decision in one line; why is their reason. If they gave no "
     "reason, still save it, then ask for the reason in one short question and save it again with why filled in "
     "(same id). Do not record your own suggestions. If it changes something already in the memory, save the new "
-    "record: the plugin marks the old one superseded (or name it with --supersedes <old id> after remember.py)."
+    "record: the plugin marks the old one superseded (or name it with --supersedes <old id> after remember.py). "
+    "When something failed and you then found out how this project really works (a different command, a config "
+    "it needed, a step that must come first), save that too, as kind failure: what is the way that works, why is "
+    "the error and its cause, source.who is claude, source.said is the key error line, and applies.tools is the "
+    'failing command pattern (like "Bash:npm test*") so it comes back before the same mistake.'
 )
 
 

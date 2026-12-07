@@ -4,8 +4,8 @@ A Claude Code plugin that gives Claude a project memory. It keeps what was agree
 stops applying, brings each rule back only where it belongs, learns from what went wrong, keeps `CLAUDE.md` short,
 and blocks an action when a written rule keeps getting broken.
 
-> Work in progress: "remember what was agreed, and why" and "apply a rule only where it belongs" work; the other
-> four jobs are being built.
+> Work in progress: "remember what was agreed, and why", "apply a rule only where it belongs" and "learn from what
+> went wrong" work; the other three jobs are being built.
 > The challenge brief this answers is in [docs/challenge-brief.md](docs/challenge-brief.md).
 
 ## Install
@@ -26,6 +26,8 @@ Or try it from a clone, on another project: `./try-plugin ~/some-project`.
 | Claude saves a record | Claude pipes the template into `scripts/remember.py`, which scrubs secrets, checks every field, writes `records/<id>.md`, supersedes an older record about the same subject and rebuilds the index. The PreToolUse hook lets that one command shape run without a permission prompt (Claude Code protects `.claude/`, so Claude's own Write tool would have to ask). |
 | A tool touches a file or runs a command | A record scoped with `applies.paths` (globs like `src/api/**`) or `applies.tools` (like `Bash:psql*`) is added as context for that tool call, once per session. With both set, both must match. Nothing scoped is shown at session start or written to `CLAUDE.md`. |
 | A prompt names a task | A record whose `applies.tasks` words appear in the prompt comes with it, once per session. |
+| A Bash command fails | Kept as a pending failure in `.claude/memory/.pending/` (command and the first error lines, scrubbed). Claude Code reports a non-zero exit as `PostToolUseFailure`; for `cmd 2>&1 \| tail` it reports success, so there the output is read for error lines. |
+| A different form of it works | Same script or subcommand word, different command (`npm test` failed, `pnpm test` worked): a `failure` record "Use `pnpm test`, not `npm test`", why = the error, `source.who: tool-output`, scoped to the failing command (`Bash:npm test*`) and its script word as a task. It comes back with a prompt about that task, and right before the failing command. Claude is also told to save what it learns from a failure itself. |
 | End of each turn | The Stop hook reads the transcript since the last saved record and saves any decision-shaped statement by the person ("we decided", "always", "never", "from now on", "use X not Y", "don't", "because") that Claude missed. |
 
 Commands:
@@ -48,7 +50,8 @@ Everything goes inside the project you use it on, never inside the plugin:
 Also, for every active record scoped to paths, a native Claude Code rule, `.claude/rules/<id>.md`, with a
 `paths:` frontmatter list: Claude Code loads it by itself when it works on a matching file. It is removed when the
 record is retired or superseded. The plugin only touches rule files that carry its marker line. Per-session
-delivery markers go in `.claude/memory/.delivered/`, which the store's own `.gitignore` keeps out of git.
+delivery markers (`.claude/memory/.delivered/`) and pending failures (`.claude/memory/.pending/`) are kept out of
+git by the store's own `.gitignore`.
 
 A record's frontmatter holds exactly: `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`,
 `source.who` (person | claude | tool-output, never a name or email), `source.when` (UTC), `source.session`,

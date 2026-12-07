@@ -1,0 +1,245 @@
+"""Learn from what went wrong: a Bash command that failed, then a different form of it that worked.
+
+A failing command is kept as a pending failure in .claude/memory/.pending/ (scrubbed). When a later command about
+the same subject succeeds (same script or subcommand word, different form, e.g. "npm test" then "pnpm test"), a
+failure record is written: "Use `pnpm test`, not `npm test`", why = the error, source.who = tool-output, scoped to
+the failing command pattern and to the script word as a task, so it comes back before the same mistake.
+
+Python 3.9+, standard library only.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import time
+
+import scopes
+import store
+from scrub import scrub
+
+PENDING_MAX_AGE = 6 * 3600
+PENDING_MAX = 20
+
+# Commands whose failure teaches nothing about the project (grep exits 1 when it finds nothing, ls on a missing
+# path, network fetches), and shell built-ins that only set up the real command.
+_IGNORED = {"ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "test", "[", "[[",
+            "which", "type", "command", "diff", "cmp", "wc", "echo", "printf", "true", "false", "pwd", "stat", "file",
+            "sleep", "kill", "pkill", "pgrep", "ps", "man", "less", "more", "sort", "uniq", "cut", "tr", "awk", "sed",
+            "jq", "curl", "wget", "open", "xargs", "tee", "touch", "mkdir", "rm", "cp", "mv", "chmod", "ln", "date"}
+_SETUP = {"cd", "export", "source", ".", "set", "unset", "pushd", "popd", "alias"}
+_WRAPPERS = {"sudo", "env", "time", "nice", "nohup", "command"}
+_FILLER = {"run", "exec", "run-script", "x", "--", "-c", "-m"}
+_ERROR_LINE = re.compile(
+    r"error|err!|fatal|failed|failure|not found|no such|denied|traceback|exception|cannot|can't|unable|invalid|"
+    r"missing|refused|unknown|must|use |please|requires?|deprecated", re.I)
+_STDERR_FAILURE = re.compile(r"(?m)^(?:npm ERR!|fatal:|.*: command not found|Traceback \(most recent call last\):)")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Commands
+
+
+def _words(part):
+    try:
+        words = shlex.split(part, posix=True)
+    except ValueError:
+        words = part.split()
+    while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in _WRAPPERS):
+        words = words[1:]
+    return [w for w in words if not re.match(r"^\d*[<>]", w)]  # drop redirections like 2>&1, >out.txt
+
+
+_FILTERS = {"tail", "head", "grep", "egrep", "rg", "less", "more", "cat", "tee", "sort", "uniq", "wc", "cut",
+            "sed", "awk", "column", "fold", "nl"}
+_OUTPUT_FAILURE = re.compile(
+    r"(?m)^\s*(?:npm ERR!|ERR_PNPM|ELIFECYCLE|Error:|error:|ERROR\b|fatal:|FAIL\b|FAILED\b|Traceback \(most recent"
+    r"|.*: command not found|.*\bCommand failed\b|.*\bexited with (?:code|status) [1-9])")
+
+
+def masked_by_filter(command):
+    """True for "npm test 2>&1 | tail -40": a pipeline into output filters, whose exit status is the filter's, so
+    whether the command failed has to be read from its output."""
+    if not isinstance(command, str):
+        return False
+    pieces = re.split(r"(?<!\|)\|(?!\|)", command)
+    if len(pieces) < 2:
+        return False
+    for piece in pieces[1:]:
+        words = _words(piece.strip())
+        if not words or os.path.basename(words[0]) not in _FILTERS:
+            return False
+    return True
+
+
+def failed_in_output(tool_response, command=None):
+    """For a command Claude Code reported as successful: unmistakable failure lines in its stderr, or, when the
+    command was piped into an output filter, in its output."""
+    response = tool_response or {}
+    if _STDERR_FAILURE.search(response.get("stderr") or ""):
+        return True
+    if masked_by_filter(command):
+        return bool(_OUTPUT_FAILURE.search((response.get("stdout") or "") + "\n" + (response.get("stderr") or "")))
+    return False
+
+
+def main_part(command):
+    """The simple command that matters in a chain: the first one that isn't cd/export/... ("cd app && npm test"
+    -> "npm test"; "npm test 2>&1 | tail" -> "npm test"). None for any other pipeline (its exit status is the
+    last command's) or when there is nothing to learn from."""
+    if not isinstance(command, str):
+        return None
+    if masked_by_filter(command):
+        command = re.split(r"(?<!\|)\|(?!\|)", command)[0]
+    elif "|" in command.replace("||", ""):
+        return None
+    for part in scopes.command_parts(command)[1:] or [command]:
+        words = _words(part)
+        if not words:
+            continue
+        program = os.path.basename(words[0])
+        if program in _SETUP:
+            continue
+        if program in _IGNORED:
+            return None
+        return words
+    return None
+
+
+def describe_command(command):
+    """{"text", "pattern", "program", "subjects"} for a command worth learning from, else None. subjects are the
+    script or subcommand words and script file names that say what the command is about."""
+    words = main_part(command)
+    if not words:
+        return None
+    program = os.path.basename(words[0])
+    subjects = set()
+    for w in words[1:]:
+        if w in _FILLER or w.startswith("-"):
+            continue
+        base = os.path.basename(w.rstrip("/"))
+        if not base or "=" in base:
+            continue
+        subjects.add(base.lower())
+        stem = os.path.splitext(base)[0].lower()
+        if stem and stem != base.lower():
+            subjects.add(stem)
+        if len(subjects) >= 4:
+            break
+    if "/" in words[0] or words[0].endswith((".sh", ".py", ".js")):  # ./build.sh: the script is the subject
+        subjects.add(program.lower())
+        subjects.add(os.path.splitext(program)[0].lower())
+    pattern = []
+    for w in words[:3]:
+        if pattern and (w == "--" or "/" in w or "=" in w):
+            break
+        pattern.append(w)
+    return {"text": " ".join(words), "pattern": " ".join(pattern), "program": program, "subjects": subjects}
+
+
+def same_subject(failed, worked):
+    """A different form of the same thing: they share a script/subcommand word and are not the same command."""
+    if failed["text"] == worked["text"]:
+        return False
+    return bool(failed["subjects"] & worked["subjects"])
+
+
+def error_lines(output, limit=2):
+    """The first lines of an error that say what went wrong (not npm's "> app@1.0.0 test" banner)."""
+    lines = [l.strip() for l in (output or "").splitlines()]
+    lines = [l for l in lines if l and not re.match(r"^Exit code \d+$", l) and not l.startswith(">")]
+    picked = [l for l in lines if _ERROR_LINE.search(l)][:limit] or lines[:limit]
+    return [store._one_line(scrub(l), 200) for l in picked]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Pending failures
+
+
+def pending_dir(root):
+    return os.path.join(store.memory_dir(root), ".pending")
+
+
+def _now():
+    return time.time()
+
+
+def load_pending(root):
+    folder = pending_dir(root)
+    items = []
+    if not os.path.isdir(folder):
+        return items
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                item = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if _now() - item.get("at", 0) > PENDING_MAX_AGE:
+            os.unlink(path)
+            continue
+        item["_path"] = path
+        items.append(item)
+    items.sort(key=lambda i: i.get("at", 0))
+    return items
+
+
+def save_pending(root, command, error, session_id):
+    info = describe_command(command)
+    if info is None:
+        return None
+    store.ensure_store(root)
+    lines = error_lines(error)
+    item = {"command": scrub(info["text"]), "pattern": scrub(info["pattern"]), "error": lines,
+            "subjects": sorted(info["subjects"]), "when": store.now_utc(), "at": _now(), "session": session_id or ""}
+    name = hashlib.sha1(info["text"].encode("utf-8")).hexdigest()[:12] + ".json"
+    store._write_text(os.path.join(pending_dir(root), name), json.dumps(item, ensure_ascii=False, indent=1) + "\n")
+    for old in load_pending(root)[:-PENDING_MAX]:
+        os.unlink(old["_path"])
+    return item
+
+
+def clear_pending(item):
+    try:
+        os.unlink(item["_path"])
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Learning
+
+
+def failure_record(item, worked, session_id):
+    error = "; ".join(item["error"]) or "it failed"
+    tasks = [s for s in item["subjects"] if "." not in s and len(s) >= 3][:2]
+    return store.new_record(
+        "failure", "Use `%s`, not `%s`" % (worked["text"], item["command"]), why=error, who="tool-output",
+        said="`%s` failed: %s" % (item["command"], " / ".join(item["error"])), session=session_id or "",
+        tools=["Bash:%s*" % item["pattern"]], tasks=tasks)
+
+
+def learn_from_success(root, command, session_id):
+    """After a command succeeded: turn a pending failure about the same subject into a failure record.
+    Returns the records written."""
+    worked = describe_command(command)
+    if worked is None:
+        return []
+    written = []
+    for item in load_pending(root):
+        failed = {"text": item["command"], "subjects": set(item.get("subjects") or [])}
+        if failed["text"] == worked["text"]:
+            clear_pending(item)  # the same command worked this time: nothing new to learn
+            continue
+        if not same_subject(failed, worked):
+            continue
+        rec = failure_record(item, worked, session_id)
+        active = store.load_records(root, status="active")
+        known = any(r["what"] == rec["what"] or (r["applies"]["tools"] and scopes.tool_matches(
+            r, "Bash", {"command": item["command"]}, [])) for r in active)
+        if not known:  # Claude may already have saved what it learned, with more context than we have
+            rec, _ = store.add_record(root, rec)
+            written.append(rec)
+        clear_pending(item)
+    return written

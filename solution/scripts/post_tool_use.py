@@ -4,12 +4,16 @@
 After Claude writes a record file itself, take it into the store: check it, rewrite it in the standard form
 (scrubbed), log it as added, supersede an older record about the same subject and rebuild index.md. If the record
 can't be read, tell Claude what is wrong so it fixes the file.
+
+Also, on Bash (PostToolUse and PostToolUseFailure, which is what Claude Code sends when a command exits non-zero):
+learn from a failing command once a different form of it works (see failures.py).
 """
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import failures  # noqa: E402
 import hooklib  # noqa: E402
 import pre_tool_use  # noqa: E402
 import store  # noqa: E402
@@ -32,8 +36,34 @@ def take_in_record(hook_input):
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
 
 
+def learn_from_bash(hook_input):
+    """PostToolUseFailure on Bash: keep the failure as pending. PostToolUse on Bash: if stderr shows a failure, the
+    same; otherwise see whether this success shows how a pending failure should have been done."""
+    if hook_input.get("tool_name") != "Bash":
+        return None
+    root = store.project_root(hook_input)
+    command = (hook_input.get("tool_input") or {}).get("command")
+    session_id = hook_input.get("session_id")
+    if hook_input.get("hook_event_name") == "PostToolUseFailure":
+        if not hook_input.get("is_interrupt"):
+            failures.save_pending(root, command, hook_input.get("error") or "", session_id)
+        return None
+    response = hook_input.get("tool_response") or {}
+    if failures.failed_in_output(response, command):
+        output = (response.get("stderr") or "") + "\n" + (response.get("stdout") or "")
+        failures.save_pending(root, command, output, session_id)
+        return None
+    learned = failures.learn_from_success(root, command, session_id)
+    if not learned:
+        return None
+    note = " ".join("never-say-it-twice learned from the failure and saved %s: %s." % (r["id"], r["what"])
+                    for r in learned)
+    return {"hookSpecificOutput": {"hookEventName": hook_input.get("hook_event_name") or "PostToolUse",
+                                   "additionalContext": note}}
+
+
 def main(hook_input):
-    result = take_in_record(hook_input)
+    result = learn_from_bash(hook_input) or take_in_record(hook_input)
     if result is not None:
         hooklib.emit(result)
 
