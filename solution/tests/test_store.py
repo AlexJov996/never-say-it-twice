@@ -1,0 +1,264 @@
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import store  # noqa: E402
+from scrub import scrub  # noqa: E402
+from tests.secrets import CHECK_PATTERNS, SECRETS  # noqa: E402
+
+WHEN = "2026-12-07T12:30:30Z"
+
+
+def rule(what, **kw):
+    kw.setdefault("when", WHEN)
+    kw.setdefault("session", "sess-1")
+    return store.new_record(kw.pop("kind", "rule"), what, **kw)
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="nsit-")
+        self.mem = store.memory_dir(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def read(self, *parts):
+        with open(os.path.join(self.mem, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def all_files(self):
+        for folder, _, names in os.walk(self.mem):
+            for name in names:
+                path = os.path.join(folder, name)
+                with open(path, encoding="utf-8") as f:
+                    yield path, f.read()
+
+
+class CreateTest(StoreCase):
+    def test_creates_the_layout_inside_the_project(self):
+        store.ensure_store(self.root)
+        self.assertEqual(self.mem, os.path.join(self.root, ".claude", "memory"))
+        self.assertTrue(os.path.isdir(os.path.join(self.mem, "records")))
+        self.assertIn("No active records", self.read("index.md"))
+        self.assertTrue(self.read("log.md").startswith("# Memory log"))
+
+    def test_leaves_existing_files_alone(self):
+        store.ensure_store(self.root)
+        store.append_log(self.root, "added", "rule-x-1", "first")
+        before = self.read("log.md")
+        store.ensure_store(self.root)
+        self.assertEqual(self.read("log.md"), before)
+
+    def test_project_root_prefers_the_project_dir(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root}):
+            self.assertEqual(store.project_root({"cwd": "/elsewhere"}), self.root)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(store.project_root({"cwd": self.root}), self.root)
+
+
+class RecordTest(StoreCase):
+    def test_round_trip_keeps_every_field(self):
+        rec = rule('Quote "this": a # hash, a colon: and ünïcödé\nsecond line \\ backslash',
+                   why="true", who="person", said="  leading spaces and 'single' quotes",
+                   paths=["src/api/**", "*.py"], tasks=["deploy", "release"], tools=["Bash:git push --force*", "Edit"],
+                   until="the redesign branch is merged", enforce="block")
+        rec["breaches"] = 3
+        store.write_record(self.root, rec)
+        self.assertEqual(store.get_record(self.root, rec["id"]), rec)
+
+    def test_frontmatter_has_exactly_the_fields(self):
+        rec = store.write_record(self.root, rule("Run the linter before committing"))
+        text = self.read("records", rec["id"] + ".md")
+        front = text.split("---")[1]
+        keys = re.findall(r"^\s*([a-z_]+):", front, re.M)
+        self.assertEqual(keys, ["id", "kind", "what", "why", "source", "who", "when", "session", "said",
+                                "applies", "paths", "tasks", "tools", "until", "status", "superseded_by",
+                                "breaches", "enforce"])
+        self.assertIn("# Run the linter before committing", text)
+
+    def test_reads_a_hand_edited_record(self):
+        os.makedirs(store.records_dir(self.root))
+        with open(store.record_path(self.root, "pref-hand-1"), "w", encoding="utf-8") as f:
+            f.write("---\nid: pref-hand-1\nkind: preference\nwhat: Short commit messages  # a comment\n"
+                    "why: 'they''re easier to scan'\nsource:\n  who: person\n  when: '2026-12-01T09:00:00Z'\n"
+                    "applies:\n  paths:\n    - docs/**\n    - README.md\n  tasks: [commit, release]\n"
+                    "until: never\nstatus: active\nbreaches: 2\nenforce: remind\n---\nbody\n")
+        rec = store.get_record(self.root, "pref-hand-1")
+        self.assertEqual(rec["what"], "Short commit messages")
+        self.assertEqual(rec["why"], "they're easier to scan")
+        self.assertEqual(rec["applies"]["paths"], ["docs/**", "README.md"])
+        self.assertEqual(rec["applies"]["tasks"], ["commit", "release"])
+        self.assertEqual(rec["applies"]["tools"], [])
+        self.assertEqual(rec["superseded_by"], "")
+        self.assertEqual(rec["breaches"], 2)
+
+    def test_rejects_bad_values(self):
+        for change in ({"kind": "opinion"}, {"status": "maybe"}, {"enforce": "shout"}, {"breaches": -1},
+                       {"until": ""}, {"what": "  "}, {"id": "../../etc/passwd"}, {"id": "Rule 1"}):
+            with self.subTest(change):
+                rec = rule("Use tabs")
+                rec.update(change)
+                with self.assertRaises(ValueError):
+                    store.write_record(self.root, rec)
+        for who in ("Alice", "alice@example.com", ""):
+            with self.subTest(who=who):
+                with self.assertRaises(ValueError):
+                    rule("Use tabs", who=who)
+        with self.assertRaises(ValueError):
+            rule("Use tabs", when="yesterday")
+
+    def test_load_skips_broken_files(self):
+        good = store.write_record(self.root, rule("Use tabs in the Makefile"))
+        with open(os.path.join(store.records_dir(self.root), "broken.md"), "w") as f:
+            f.write("not a record")
+        self.assertEqual([r["id"] for r in store.load_records(self.root)], [good["id"]])
+
+    def test_update_field(self):
+        rec = store.write_record(self.root, rule("Use tabs"))
+        store.update_field(self.root, rec["id"], "applies.paths", ["Makefile"])
+        store.update_field(self.root, rec["id"], "breaches", 1)
+        got = store.get_record(self.root, rec["id"])
+        self.assertEqual(got["applies"]["paths"], ["Makefile"])
+        self.assertEqual(got["breaches"], 1)
+        before = self.read("records", rec["id"] + ".md")
+        with self.assertRaises(ValueError):
+            store.update_field(self.root, rec["id"], "status", "maybe")
+        with self.assertRaises(ValueError):
+            store.update_field(self.root, rec["id"], "id", "rule-other")
+        with self.assertRaises(KeyError):
+            store.update_field(self.root, "rule-missing", "breaches", 1)
+        self.assertEqual(self.read("records", rec["id"] + ".md"), before)
+
+
+class LogAndIndexTest(StoreCase):
+    def test_log_only_grows(self):
+        store.ensure_store(self.root)
+        store.append_log(self.root, "added", "rule-a-1", "first")
+        first = self.read("log.md")
+        store.append_log(self.root, "blocked", "rule-a-1", "git push --force\non main")
+        second = self.read("log.md")
+        self.assertTrue(second.startswith(first))
+        last = second.splitlines()[-1]
+        self.assertRegex(last, r"^- \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ blocked rule-a-1: git push --force on main$")
+        with self.assertRaises(ValueError):
+            store.append_log(self.root, "Bad Event", "rule-a-1")
+
+    def test_index_lists_only_active_records(self):
+        a = store.write_record(self.root, rule("Never force-push to main", tools=["Bash:git push --force*"]))
+        b = store.write_record(self.root, rule("API payloads use snake_case", kind="decision", paths=["src/api/**"]))
+        c = rule("Old rule")
+        c["status"] = "retired"
+        store.write_record(self.root, c)
+        store.rebuild_index(self.root)
+        lines = [l for l in self.read("index.md").splitlines() if l.startswith("- ")]
+        self.assertEqual(lines, [
+            "- [%s](records/%s.md) · decision · src/api/** · API payloads use snake_case" % (b["id"], b["id"]),
+            "- [%s](records/%s.md) · rule · Bash:git push --force* · Never force-push to main" % (a["id"], a["id"]),
+        ])
+
+
+class SameSubjectTest(StoreCase):
+    def add(self, what, **kw):
+        return store.add_record(self.root, rule(what, **kw))
+
+    def test_same_command_is_the_same_subject(self):
+        old, _ = self.add("Never force-push to main", tools=["Bash:git push --force*"])
+        cand = rule("Force-push only to your own feature branches", tools=["Bash:git push --force origin feature/*"])
+        self.assertEqual(store.find_same_subject(self.root, cand)["id"], old["id"])
+
+    def test_a_broader_command_about_something_else_is_not_the_same(self):
+        self.add("Never force-push to main", tools=["Bash:git push --force*"])
+        cand = rule("Run the test suite before any push", tools=["Bash:git push*"])
+        self.assertIsNone(store.find_same_subject(self.root, cand))
+
+    def test_identical_command_is_the_same_subject(self):
+        old, _ = self.add("Never force-push to main", tools=["Bash:git push --force*"])
+        cand = rule("Force-pushing is fine after review", tools=["Bash:git  push --force"])
+        self.assertEqual(store.find_same_subject(self.root, cand)["id"], old["id"])
+
+    def test_same_path_and_topic(self):
+        old, _ = self.add("Indent with tabs", paths=["Makefile"])
+        cand = rule("Indent with spaces", paths=["./Makefile"])
+        self.assertEqual(store.find_same_subject(self.root, cand)["id"], old["id"])
+
+    def test_same_topic_everywhere(self):
+        old, _ = self.add("Run the integration tests with docker compose")
+        cand = rule("Integration tests run with podman compose now")
+        self.assertEqual(store.find_same_subject(self.root, cand)["id"], old["id"])
+
+    def test_different_things_dont_match(self):
+        self.add("Never edit generated migrations")
+        self.add("Indent with tabs", paths=["Makefile"])
+        for cand in (rule("Never edit vendored code"), rule("Indent with tabs", paths=["src/**"]),
+                     rule("Use pnpm for installs", tools=["Bash:pnpm install*"])):
+            with self.subTest(cand["what"]):
+                self.assertIsNone(store.find_same_subject(self.root, cand))
+
+    def test_ignores_records_that_are_not_active(self):
+        old, _ = self.add("Indent with tabs", paths=["Makefile"])
+        store.retire(self.root, old["id"], "Makefile was removed", status="stale")
+        self.assertIsNone(store.find_same_subject(self.root, rule("Indent with spaces", paths=["Makefile"])))
+
+    def test_add_supersedes_instead_of_duplicating(self):
+        old, _ = self.add("Indent with tabs", paths=["Makefile"])
+        new, replaced = self.add("Indent with spaces", paths=["Makefile"])
+        self.assertEqual(replaced["id"], old["id"])
+        got = store.get_record(self.root, old["id"])
+        self.assertEqual((got["status"], got["superseded_by"]), ("superseded", new["id"]))
+        index = self.read("index.md")
+        self.assertIn(new["id"], index)
+        self.assertNotIn(old["id"], index)
+        log = self.read("log.md")
+        self.assertIn("added " + new["id"], log)
+        self.assertIn("superseded %s: by %s" % (old["id"], new["id"]), log)
+
+    def test_add_can_name_what_it_supersedes(self):
+        old, _ = self.add("Deploy on Fridays is fine")
+        new, replaced = store.add_record(self.root, rule("No releases at the end of the week"), supersedes=old["id"])
+        self.assertEqual(replaced["id"], old["id"])
+
+    def test_same_id_twice_gets_a_new_id(self):
+        a, _ = self.add("Use tabs", paths=["a/**"])
+        b, _ = self.add("Use tabs", paths=["b/**"])
+        self.assertNotEqual(a["id"], b["id"])
+
+
+class NoSecretReachesDiskTest(StoreCase):
+    """Plant every kind of secret in every text field of a record, and in the log, and look at every byte written."""
+
+    def assert_clean(self):
+        for path, text in self.all_files():
+            for name, (_, secret) in SECRETS.items():
+                self.assertNotIn(secret, text, "%s reached %s" % (name, path))
+            self.assertIsNone(CHECK_PATTERNS.search(text), path)
+            self.assertEqual(scrub(text), text, path)
+
+    def test_each_secret_in_every_field(self):
+        for name, (text, _) in SECRETS.items():
+            with self.subTest(name):
+                rec = rule("Note " + text, why="because " + text, said=text, who="person",
+                           paths=["src/" + text], tasks=[text], tools=["Bash:" + text], until="until " + text,
+                           session=text)
+                rec, _ = store.add_record(self.root, rec)
+                store.update_field(self.root, rec["id"], "why", "later: " + text)
+                store.append_log(self.root, "blocked", rec["id"], text)
+                store.retire(self.root, rec["id"], "dropped: " + text)
+                self.assertIsNotNone(store.get_record(self.root, rec["id"]), "record no longer reads back")
+        self.assert_clean()
+
+    def test_all_secrets_in_one_record(self):
+        everything = "\n".join(text for text, _ in SECRETS.values())
+        rec, _ = store.add_record(self.root, rule(everything, why=everything, said=everything, who="person"))
+        self.assertIsNotNone(store.get_record(self.root, rec["id"]))
+        self.assert_clean()
+
+
+if __name__ == "__main__":
+    unittest.main()

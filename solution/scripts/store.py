@@ -1,0 +1,633 @@
+"""The project memory store, kept inside the project the plugin is used on (never inside the plugin):
+
+    <project>/.claude/memory/
+        index.md          one line per active record: id, kind, where it applies, what
+        records/<id>.md   one file per record: YAML frontmatter (the data) and a short readable body
+        log.md            append-only history: added, retired, superseded, blocked, ...
+
+Every byte this module writes goes through scrub() (see _write_text and _append_text), so no secret reaches disk.
+
+Records are YAML frontmatter that a small reader here can parse without PyYAML: strings are written in JSON double
+quotes (also valid YAML), lists as ["a", "b"], and two nested mappings, source and applies. The reader also accepts
+plain scalars, single quotes and block lists, so a record edited by hand still loads.
+
+Python 3.9+, standard library only.
+"""
+import copy
+import fcntl
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+from contextlib import contextmanager
+
+from scrub import REMOVED, scrub
+
+KINDS = ("decision", "rule", "fact", "failure", "preference")
+STATUSES = ("active", "retired", "superseded", "stale")
+WHO = ("person", "claude", "tool-output")
+ENFORCE = ("remind", "block")
+_ID_PREFIX = {"decision": "dec", "rule": "rule", "fact": "fact", "failure": "fail", "preference": "pref"}
+
+# Every field of a record, in the order it is written. Dotted names are nested under source: and applies:.
+FIELDS = (
+    ("id", str), ("kind", str), ("what", str), ("why", str),
+    ("source.who", str), ("source.when", str), ("source.session", str), ("source.said", str),
+    ("applies.paths", list), ("applies.tasks", list), ("applies.tools", list),
+    ("until", str), ("status", str), ("superseded_by", str), ("breaches", int), ("enforce", str),
+)
+_FIELD_TYPES = dict(FIELDS)
+
+_ID_RE = re.compile(r"^[a-z][a-z0-9-]{2,63}$")
+_WHEN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_EVENT_RE = re.compile(r"^[a-z][a-z-]{1,30}$")
+_PLAIN_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_YAML_WORDS = {"true", "false", "yes", "no", "on", "off", "null", "y", "n"}
+
+INDEX_HEADER = (
+    "# Project memory\n\n"
+    "Active records kept by the never-say-it-twice plugin, one per line: id · kind · where it applies · what.\n"
+    "This file is rebuilt from records/: change a record, not this file.\n\n"
+)
+LOG_HEADER = (
+    "# Memory log\n\n"
+    "Append-only history of the records in records/: when each was added, retired, superseded or blocked "
+    "something.\n\n"
+)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Paths
+
+
+def project_root(hook_input=None):
+    """The project the plugin runs in: CLAUDE_PROJECT_DIR, else the hook input's cwd, else the current folder."""
+    root = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not root and isinstance(hook_input, dict):
+        root = hook_input.get("cwd")
+    return os.path.abspath(root or os.getcwd())
+
+
+def memory_dir(root):
+    return os.path.join(root, ".claude", "memory")
+
+
+def records_dir(root):
+    return os.path.join(memory_dir(root), "records")
+
+
+def record_path(root, rec_id):
+    _check_id(rec_id)
+    return os.path.join(records_dir(root), rec_id + ".md")
+
+
+def now_utc():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The only two ways this module writes to disk. Both scrub.
+
+
+def _write_text(path, text):
+    """Write text to path atomically, after scrubbing it."""
+    text = scrub(text)
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _append_text(path, text):
+    """Append text to path, after scrubbing it. One write call, so short lines from parallel hooks don't interleave."""
+    text = scrub(text)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+@contextmanager
+def _locked(root):
+    """Hold an exclusive lock on the store while a read-modify-write runs (hooks can run in parallel)."""
+    os.makedirs(memory_dir(root), exist_ok=True)
+    with open(os.path.join(memory_dir(root), ".lock"), "a") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Creating the store
+
+
+def ensure_store(root):
+    """Create .claude/memory/ with records/, index.md and log.md if they are missing. Leaves existing files alone."""
+    os.makedirs(records_dir(root), exist_ok=True)
+    if not os.path.exists(os.path.join(memory_dir(root), "index.md")):
+        rebuild_index(root)
+    if not os.path.exists(os.path.join(memory_dir(root), "log.md")):
+        _write_text(os.path.join(memory_dir(root), "log.md"), LOG_HEADER)
+    return memory_dir(root)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Records as dicts
+
+
+def new_id(kind, what, when, salt=""):
+    digest = hashlib.sha1("\n".join((kind, what, when, salt)).encode("utf-8")).hexdigest()
+    return "%s-%s-%s" % (_ID_PREFIX[kind], when[:10].replace("-", ""), digest[:6])
+
+
+def new_record(kind, what, why="", who="claude", said="", session="", paths=(), tasks=(), tools=(),
+               until="never", enforce="remind", when=None, rec_id=None):
+    """Build a complete, active record. It is not written: pass it to add_record or write_record."""
+    when = when or now_utc()
+    if kind not in KINDS:
+        raise ValueError("kind must be one of %s, not %r" % ("|".join(KINDS), kind))
+    rec = {
+        "id": rec_id or new_id(kind, what, when, session),
+        "kind": kind, "what": what, "why": why,
+        "source": {"who": who, "when": when, "session": session, "said": said},
+        "applies": {"paths": list(paths), "tasks": list(tasks), "tools": list(tools)},
+        "until": until, "status": "active", "superseded_by": "", "breaches": 0, "enforce": enforce,
+    }
+    validate(rec)
+    return rec
+
+
+def get_field(rec, field):
+    value = rec
+    for part in field.split("."):
+        value = value[part]
+    return value
+
+
+def set_field(rec, field, value):
+    if field not in _FIELD_TYPES:
+        raise ValueError("unknown field %r" % field)
+    parts = field.split(".")
+    target = rec
+    for part in parts[:-1]:
+        target = target.setdefault(part, {})
+    target[parts[-1]] = value
+
+
+def _check_id(rec_id):
+    if not isinstance(rec_id, str) or not _ID_RE.match(rec_id):
+        raise ValueError("bad record id %r: lower-case letters, digits and dashes only" % (rec_id,))
+
+
+def validate(rec):
+    """Raise ValueError if rec is not a complete, well-formed record."""
+    for field, kind in FIELDS:
+        try:
+            value = get_field(rec, field)
+        except (KeyError, TypeError):
+            raise ValueError("missing field %r" % field)
+        if kind is list:
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError("%s must be a list of strings" % field)
+        elif kind is int:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("%s must be a whole number, 0 or more" % field)
+        elif not isinstance(value, str):
+            raise ValueError("%s must be a string" % field)
+    _check_id(rec["id"])
+    for field, allowed in (("kind", KINDS), ("status", STATUSES), ("source.who", WHO), ("enforce", ENFORCE)):
+        if get_field(rec, field) not in allowed:
+            raise ValueError("%s must be one of %s, not %r" % (field, "|".join(allowed), get_field(rec, field)))
+    if not _WHEN_RE.match(rec["source"]["when"]):
+        raise ValueError("source.when must be an ISO UTC time like 2026-12-07T12:30:30Z")
+    if not rec["what"].strip():
+        raise ValueError("what must not be empty")
+    if not rec["until"].strip():
+        raise ValueError('until must be a condition, or "never"')
+    if rec["superseded_by"]:
+        _check_id(rec["superseded_by"])
+    if rec["status"] == "superseded" and not rec["superseded_by"]:
+        raise ValueError("a superseded record needs superseded_by")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing records
+
+
+def _quote(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _stable(text):
+    """Scrub one string so that the whole-file scrub at write time can't change it again once it is quoted."""
+    text = scrub(text)
+    if scrub(_quote(text)) != _quote(text):
+        return REMOVED
+    return text
+
+
+def _clean(rec):
+    """A copy of rec with every string scrubbed."""
+    rec = copy.deepcopy(rec)
+    for field, kind in FIELDS:
+        try:
+            value = get_field(rec, field)
+        except (KeyError, TypeError):
+            continue
+        if kind is str and isinstance(value, str):
+            set_field(rec, field, _stable(value))
+        elif kind is list and isinstance(value, list):
+            set_field(rec, field, [_stable(v) if isinstance(v, str) else v for v in value])
+    return rec
+
+
+def _yaml_value(value):
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        return _quote(value)
+    if _PLAIN_RE.match(value) and value not in _YAML_WORDS:
+        return value
+    return _quote(value)
+
+
+def render_record(rec):
+    lines = ["---"]
+    parent = None
+    for field, _ in FIELDS:
+        if "." in field:
+            head, name = field.split(".", 1)
+            if head != parent:
+                lines.append(head + ":")
+                parent = head
+            lines.append("  %s: %s" % (name, _yaml_value(get_field(rec, field))))
+        else:
+            parent = None
+            lines.append("%s: %s" % (field, _yaml_value(rec[field])))
+    lines.append("---")
+    lines.append("")
+    lines.append("# " + _one_line(rec["what"]))
+    if rec["why"].strip():
+        lines.append("")
+        lines.append("Why: " + _one_line(rec["why"], 400))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_record(root, rec):
+    """Scrub, check and write one record to records/<id>.md. Returns the record as written."""
+    rec = _clean(rec)
+    validate(rec)
+    _write_text(record_path(root, rec["id"]), render_record(rec))
+    return rec
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading records
+
+
+def _parse_scalar(text):
+    text = text.strip()
+    if text == "":
+        return None
+    if text[0] == '"':
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text.strip('"')
+    if text[0] == "'":
+        return text[1:-1].replace("''", "'") if text.endswith("'") and len(text) > 1 else text[1:]
+    if text[0] == "[":
+        try:
+            value = json.loads(text)
+            if isinstance(value, list):
+                return [str(v) for v in value]
+        except ValueError:
+            pass
+        inner = text[1:-1] if text.endswith("]") else text[1:]
+        return [v for v in (_parse_scalar(p) for p in inner.split(",")) if v not in (None, "")]
+    if " #" in text:
+        text = text.split(" #", 1)[0].rstrip()
+    if re.match(r"^-?\d+$", text):
+        return int(text)
+    if text in ("null", "~"):
+        return None
+    return text
+
+
+def parse_frontmatter(text):
+    """Parse the frontmatter block at the top of text into a dict. Raises ValueError if there is none."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("no frontmatter")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        raise ValueError("frontmatter is not closed")
+    data = {}
+    parent = None   # the mapping a nested line belongs to
+    pending = None  # (mapping, key) waiting for a block list
+    for raw in lines[1:end]:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if line.startswith("- ") or line == "-":
+            if pending is None:
+                continue
+            mapping, key = pending
+            if not isinstance(mapping.get(key), list):
+                mapping[key] = []
+            item = _parse_scalar(line[1:])
+            if item not in (None, ""):
+                mapping[key].append(str(item))
+            continue
+        if ":" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        key = key.strip()
+        target = data if indent == 0 or parent is None else parent
+        value = _parse_scalar(rest)
+        if indent == 0:
+            parent = None
+        if value is None:
+            target[key] = {} if indent == 0 else None
+            if indent == 0:
+                parent = target[key]
+            pending = (target, key)
+        else:
+            target[key] = value
+            pending = None
+    return data
+
+
+def _coerce(data):
+    """Turn parsed frontmatter into a complete record, filling defaults for missing fields."""
+    rec = {"id": "", "kind": "", "what": "", "why": "",
+           "source": {"who": "claude", "when": "", "session": "", "said": ""},
+           "applies": {"paths": [], "tasks": [], "tools": []},
+           "until": "never", "status": "active", "superseded_by": "", "breaches": 0, "enforce": "remind"}
+    for field, kind in FIELDS:
+        try:
+            value = get_field(data, field)
+        except (KeyError, TypeError):
+            continue
+        if value is None or value == {}:
+            continue
+        if kind is list:
+            value = [str(v) for v in value] if isinstance(value, list) else [str(value)]
+        elif kind is int:
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                value = 0
+        else:
+            value = str(value)
+        set_field(rec, field, value)
+    return rec
+
+
+def read_record(path):
+    with open(path, encoding="utf-8") as f:
+        rec = _coerce(parse_frontmatter(f.read()))
+    validate(rec)
+    return rec
+
+
+def get_record(root, rec_id):
+    """The record with this id, or None if there is none (or it can't be read)."""
+    path = record_path(root, rec_id)
+    if not os.path.exists(path):
+        return None
+    try:
+        return read_record(path)
+    except (OSError, ValueError):
+        return None
+
+
+def load_records(root, status=None):
+    """Every record that reads cleanly, sorted by id. Pass status="active" for only the active ones."""
+    folder = records_dir(root)
+    if not os.path.isdir(folder):
+        return []
+    records = []
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".md") or name.startswith("."):
+            continue
+        try:
+            rec = read_record(os.path.join(folder, name))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue  # a broken or hand-mangled file must never stop a hook
+        if status is None or rec["status"] == status:
+            records.append(rec)
+    return records
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Changing records
+
+
+def update_field(root, rec_id, field, value):
+    """Set one field (dotted for nested: "source.who", "applies.paths") of a stored record. Returns the record."""
+    with _locked(root):
+        return _update_field(root, rec_id, field, value)
+
+
+def _update_field(root, rec_id, field, value):
+    rec = get_record(root, rec_id)
+    if rec is None:
+        raise KeyError("no record %r" % rec_id)
+    if field == "id":
+        raise ValueError("a record's id can't change")
+    set_field(rec, field, value)
+    return write_record(root, rec)
+
+
+def append_log(root, event, rec_id, note=""):
+    """Append one line to log.md: time, event, record id and an optional note."""
+    if not _EVENT_RE.match(event or ""):
+        raise ValueError("bad log event %r" % (event,))
+    _check_id(rec_id)
+    path = os.path.join(memory_dir(root), "log.md")
+    if not os.path.exists(path):
+        _write_text(path, LOG_HEADER)
+    line = "- %s %s %s" % (now_utc(), event, rec_id)
+    if note:
+        line += ": " + _one_line(scrub(note), 300)  # scrub before joining lines: .env lines are found by line
+    _append_text(path, line + "\n")
+
+
+def add_record(root, rec, supersedes=None):
+    """Store a new record. If an active record has the same subject (or supersedes names one), the new record
+    replaces it: the old one is marked superseded, so the memory never holds two lines that contradict each other.
+    Returns (new record, superseded record or None)."""
+    with _locked(root):
+        ensure_store(root)
+        records = load_records(root)
+        old = None
+        if supersedes:
+            old = next((r for r in records if r["id"] == supersedes and r["status"] == "active"), None)
+        if old is None:
+            old = find_same_subject(root, rec, records)
+        taken = {r["id"] for r in records}
+        rec = copy.deepcopy(rec)
+        salt = 0
+        while rec["id"] in taken:
+            salt += 1
+            rec["id"] = new_id(rec["kind"], rec["what"], rec["source"]["when"], "%s#%d" % (rec["source"]["session"], salt))
+        rec = write_record(root, rec)
+        append_log(root, "added", rec["id"], "%s: %s" % (rec["kind"], rec["what"]))
+        if old is not None:
+            old["status"] = "superseded"
+            old["superseded_by"] = rec["id"]
+            write_record(root, old)
+            append_log(root, "superseded", old["id"], "by " + rec["id"])
+        rebuild_index(root)
+        return rec, old
+
+
+def retire(root, rec_id, reason="", status="retired"):
+    """End a record: retired (its until condition was met, or it was dropped) or stale (the code moved)."""
+    if status not in ("retired", "stale"):
+        raise ValueError("status must be retired or stale")
+    with _locked(root):
+        rec = _update_field(root, rec_id, "status", status)
+        append_log(root, status, rec_id, reason)
+        rebuild_index(root)
+        return rec
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# index.md
+
+
+def _one_line(text, limit=100):
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def scope_words(rec):
+    """Where a record applies, in a few words."""
+    applies = rec["applies"]
+    parts = []
+    for label, items in (("", applies["paths"]), ("", applies["tools"]), ("task: ", applies["tasks"])):
+        if items:
+            shown = ", ".join(items[:2]) + (" +%d" % (len(items) - 2) if len(items) > 2 else "")
+            parts.append(label + shown)
+    return _one_line("; ".join(parts), 60) if parts else "everywhere"
+
+
+def rebuild_index(root, records=None):
+    """Rewrite index.md from the active records."""
+    if records is None:
+        records = load_records(root)
+    active = [r for r in records if r["status"] == "active"]
+    active.sort(key=lambda r: (KINDS.index(r["kind"]), r["id"]))
+    lines = ["- [%s](records/%s.md) · %s · %s · %s" % (r["id"], r["id"], r["kind"], scope_words(r), _one_line(r["what"]))
+             for r in active]
+    _write_text(os.path.join(memory_dir(root), "index.md"),
+                INDEX_HEADER + ("\n".join(lines) if lines else "_No active records yet._") + "\n")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Same subject: so a new record supersedes an old one instead of sitting next to it
+
+
+_STOPWORDS = set("""
+a an the and or but if then else when while for to of in on at by with without from into onto over under about
+as is are was were be been being do does did done doing have has had it its this that these those there here
+we you i me my our your they them their he she his her not no never always only just also all any some every
+each other than too very can could should would must may might shall will wont dont doesnt cant isnt use uses
+used using make makes made please keep stop start instead via per so such what which who how why where again
+""".split())
+
+
+def normalise_path(path):
+    path = path.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    path = re.sub(r"/+", "/", path)
+    for tail in ("/**/*", "/**", "/*", "/"):
+        if path.endswith(tail) and len(path) > len(tail):
+            path = path[: -len(tail)]
+    return path
+
+
+def normalise_tool(pattern):
+    """'Bash:git  push --force*' -> ('bash', 'git push --force'); 'Edit' -> ('edit', '')."""
+    tool, _, command = pattern.partition(":")
+    command = " ".join(command.replace("*", " ").split())
+    return tool.strip().lower(), command.lower()
+
+
+def topic_words(text):
+    words = set()
+    for word in re.findall(r"[a-z0-9_]+", text.lower().replace("'", "")):
+        if len(word) < 3 or word in _STOPWORDS or word.isdigit():
+            continue
+        if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        words.add(word)
+    return words
+
+
+def subject(rec):
+    applies = rec["applies"]
+    return ({normalise_path(p) for p in applies["paths"] if p.strip()},
+            {normalise_tool(t) for t in applies["tools"] if t.strip()},
+            topic_words(rec["what"] + " " + " ".join(applies["tasks"])))
+
+
+def same_subject_score(a, b):
+    """0 when a and b are about different things; above 0 (up to about 1) when they are about the same thing."""
+    paths_a, tools_a, words_a = subject(a)
+    paths_b, tools_b, words_b = subject(b)
+    commands_a = {t for t in tools_a if t[1]}
+    commands_b = {t for t in tools_b if t[1]}
+    if commands_a & commands_b:
+        return 1.0  # the very same command
+    related = any(tool_a == tool_b and (cmd_a.startswith(cmd_b) or cmd_b.startswith(cmd_a))
+                  for tool_a, cmd_a in commands_a for tool_b, cmd_b in commands_b)
+    if commands_a and commands_b and not related:
+        return 0.0  # rules about different commands
+    if related:
+        threshold = 0.5  # "git push --force" and "git push --force origin feature/*": same if the topic agrees
+    elif paths_a or paths_b:
+        if not paths_a & paths_b:
+            return 0.0
+        threshold = 0.5
+    else:
+        threshold = 0.6
+    shared = words_a & words_b
+    smaller = min(len(words_a), len(words_b))
+    if not shared or smaller == 0:
+        return 0.0
+    score = len(shared) / smaller
+    if score < threshold or (len(shared) < 2 and smaller > 2):
+        return 0.0
+    return score
+
+
+def find_same_subject(root, candidate, records=None):
+    """The active record that is about the same thing as candidate (same path, command or topic words), or None.
+    When several match, the closest one."""
+    if records is None:
+        records = load_records(root)
+    best, best_score = None, 0.0
+    for rec in records:
+        if rec["status"] != "active" or rec["id"] == candidate.get("id"):
+            continue
+        score = same_subject_score(candidate, rec)
+        if score > best_score:
+            best, best_score = rec, score
+    return best

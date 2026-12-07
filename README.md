@@ -18,7 +18,25 @@ Or try it from a clone, on another project: `./try-plugin ~/some-project`.
 
 ## What it writes where
 
-Nothing yet. This section will list every file the plugin writes, and when.
+Everything goes inside the project you use it on, never inside the plugin:
+
+```
+<project>/.claude/memory/
+  index.md          one line per active record: id · kind · where it applies · what (rebuilt, don't edit)
+  records/<id>.md   one record per file: YAML frontmatter, then a short readable note
+  log.md            append-only history: when a record was added, retired, superseded or blocked something
+```
+
+A record's frontmatter holds exactly: `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`,
+`source.who` (person | claude | tool-output, never a name or email), `source.when` (UTC), `source.session`,
+`source.said` (the exact words), `applies.paths` / `applies.tasks` / `applies.tools` (empty = everywhere), `until`
+(a condition, or `never`), `status` (active | retired | superseded | stale), `superseded_by`, `breaches` and
+`enforce` (remind | block).
+
+**No secrets are kept.** Every write goes through `scrub()` (`solution/scripts/scrub.py`), which replaces API keys,
+tokens, private keys, passwords in URLs, `Bearer` tokens, `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` values and
+`.env`-style lines with `[removed]`. The tests plant every kind of secret in every field and check that none of
+it reaches disk.
 
 ## Network calls
 
