@@ -141,9 +141,30 @@ def _locked(root):
 # Creating the store
 
 
+GITIGNORE = (
+    "# never-say-it-twice: per-session and lock files, not project memory\n"
+    ".delivered/\n"
+    ".lock\n"
+    ".tmp-*\n"
+)
+RULE_MARKER = "<!-- written by never-say-it-twice from .claude/memory/records/%s.md: change the record, not this file -->"
+
+
+def rules_dir(root):
+    return os.path.join(root, ".claude", "rules")
+
+
+def ensure_gitignore(root):
+    path = os.path.join(memory_dir(root), ".gitignore")
+    if not os.path.exists(path):
+        _write_text(path, GITIGNORE)
+
+
 def ensure_store(root):
-    """Create .claude/memory/ with records/, index.md and log.md if they are missing. Leaves existing files alone."""
+    """Create .claude/memory/ with records/, index.md, log.md and .gitignore if missing. Leaves existing files
+    alone."""
     os.makedirs(records_dir(root), exist_ok=True)
+    ensure_gitignore(root)
     if not os.path.exists(os.path.join(memory_dir(root), "index.md")):
         rebuild_index(root)
     if not os.path.exists(os.path.join(memory_dir(root), "log.md")):
@@ -458,7 +479,9 @@ def load_records(root, status=None):
 def update_field(root, rec_id, field, value):
     """Set one field (dotted for nested: "source.who", "applies.paths") of a stored record. Returns the record."""
     with _locked(root):
-        return _update_field(root, rec_id, field, value)
+        rec = _update_field(root, rec_id, field, value)
+        rebuild_index(root)
+        return rec
 
 
 def _update_field(root, rec_id, field, value):
@@ -593,10 +616,58 @@ def scope_words(rec):
     return _one_line("; ".join(parts), 60) if parts else "everywhere"
 
 
-def rebuild_index(root, records=None):
-    """Rewrite index.md from the active records."""
+def render_rule_file(rec):
+    """A native Claude Code rule (.claude/rules/<id>.md) for a record scoped to paths: Claude Code loads it by
+    itself when it works on a matching file."""
+    lines = ["---", "paths:"] + ["  - " + _quote(p) for p in rec["applies"]["paths"]] + ["---", "",
+             RULE_MARKER % rec["id"], "", "# " + _one_line(rec["what"], 200), ""]
+    if rec["why"].strip():
+        lines += ["Why: " + _one_line(rec["why"], 400), ""]
+    src = rec["source"]
+    said = (' They said: "%s"' % _one_line(src["said"], 300)) if src["said"].strip() else ""
+    lines += ["Source: %s, %s.%s" % (src["who"], src["when"], said), ""]
+    return "\n".join(lines)
+
+
+def sync_rule_files(root, records=None):
+    """Keep .claude/rules/<id>.md in step with the records: one file per active record with applies.paths, and
+    none for a record that is retired, superseded, stale or no longer scoped to paths. Only files this plugin wrote
+    (they carry its marker line) are ever changed or removed."""
     if records is None:
         records = load_records(root)
+    folder = rules_dir(root)
+    wanted = {r["id"]: r for r in records if r["status"] == "active" and r["applies"]["paths"]}
+    if os.path.isdir(folder):
+        for name in os.listdir(folder):
+            rec_id = name[:-3] if name.endswith(".md") else None
+            if not rec_id or not _ID_RE.match(rec_id) or rec_id in wanted:
+                continue
+            path = os.path.join(folder, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    ours = (RULE_MARKER % rec_id) in f.read()
+            except OSError:
+                continue
+            if ours:
+                os.unlink(path)
+    for rec_id, rec in wanted.items():
+        path = os.path.join(folder, rec_id + ".md")
+        text = render_rule_file(rec)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                current = f.read()
+            if current == scrub(text):
+                continue
+            if (RULE_MARKER % rec_id) not in current:
+                continue  # a file of the person's own with the same name: leave it alone
+        _write_text(path, text)
+
+
+def rebuild_index(root, records=None):
+    """Rewrite index.md from the active records, and keep the .claude/rules/ files in step."""
+    if records is None:
+        records = load_records(root)
+    sync_rule_files(root, records)
     active = [r for r in records if r["status"] == "active"]
     active.sort(key=lambda r: (KINDS.index(r["kind"]), r["id"]))
     lines = ["- [%s](records/%s.md) · %s · %s · %s" % (r["id"], r["id"], r["kind"], scope_words(r), _one_line(r["what"]))

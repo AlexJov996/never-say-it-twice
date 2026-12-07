@@ -81,7 +81,9 @@ def remember_command(session_id, when=None):
 TEMPLATE_NOTES = (
     "Fields: kind is decision | rule | fact | failure | preference, and the id prefix follows it "
     "(dec | rule | fact | fail | pref; keep the date and code). "
-    "applies.paths: globs where it holds ([] = everywhere); applies.tasks: words of the prompts it is for; "
+    "Leave applies empty when it holds everywhere; fill it only when they said where, for which task or for which "
+    "command it holds (a scoped record is shown only there): applies.paths: globs like \"src/api/**\"; "
+    "applies.tasks: words of the prompts it is for; "
     'applies.tools: patterns like "Bash:git push --force*" or "Edit". until: a condition code can check '
     '(like "branch redesign is merged" or "file src/old.js is gone"), or never. '
     "enforce: block only when they say it must never happen."
@@ -97,3 +99,22 @@ def time_since(when, now=None):
     now = now if now is not None else time.mktime(time.gmtime())
     days = int((now - then) // 86400)
     return "today" if days < 1 else ("1 day ago" if days == 1 else "%d days ago" % days)
+
+
+def describe(rec):
+    """A record as a few lines of context: what, why, who said it and when, where it applies."""
+    src = rec["source"]
+    lines = ["- %s (%s): %s" % (rec["id"], rec["kind"], store._one_line(rec["what"], 200))]
+    if rec["why"].strip():
+        lines.append("  why: " + store._one_line(rec["why"], 200))
+    said = (', said: "%s"' % store._one_line(src["said"], 200)) if src["said"].strip() else ""
+    lines.append("  source: %s, %s (%s)%s" % (src["who"], src["when"], time_since(src["when"]), said))
+    scope = ["%s: %s" % (label, ", ".join(rec["applies"][key]))
+             for key, label in (("paths", "files"), ("tasks", "tasks"), ("tools", "commands")) if rec["applies"][key]]
+    if scope:
+        lines.append("  applies to " + "; ".join(scope))
+    if rec["until"].strip().lower() != "never":
+        lines.append("  until: " + store._one_line(rec["until"], 200))
+    if rec["enforce"] == "block":
+        lines.append("  enforced: actions that break it are blocked")
+    return lines

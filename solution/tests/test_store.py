@@ -34,7 +34,7 @@ class StoreCase(unittest.TestCase):
             return f.read()
 
     def all_files(self):
-        for folder, _, names in os.walk(self.mem):
+        for folder, _, names in os.walk(os.path.join(self.root, ".claude")):  # memory/ and the rules/ files
             for name in names:
                 path = os.path.join(folder, name)
                 with open(path, encoding="utf-8") as f:
@@ -255,16 +255,19 @@ class NoSecretReachesDiskTest(StoreCase):
             self.assertEqual(scrub(text), text, path)
 
     def test_each_secret_in_every_field(self):
+        rules_seen = False
         for name, (text, _) in SECRETS.items():
             with self.subTest(name):
                 rec = rule("Note " + text, why="because " + text, said=text, who="person",
                            paths=["src/" + text], tasks=[text], tools=["Bash:" + text], until="until " + text,
                            session=text)
                 rec, _ = store.add_record(self.root, rec)
+                rules_seen = rules_seen or os.path.exists(os.path.join(store.rules_dir(self.root), rec["id"] + ".md"))
                 store.update_field(self.root, rec["id"], "why", "later: " + text)
                 store.append_log(self.root, "blocked", rec["id"], text)
                 store.retire(self.root, rec["id"], "dropped: " + text)
                 self.assertIsNotNone(store.get_record(self.root, rec["id"]), "record no longer reads back")
+        self.assertTrue(rules_seen, "no rule file was written, so rules/ wasn't checked")
         self.assert_clean()
 
     def test_all_secrets_in_one_record(self):

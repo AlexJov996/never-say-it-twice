@@ -76,18 +76,22 @@ class SessionStartTest(HookCase):
         out = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
         self.assertTrue(os.path.isfile(os.path.join(store.memory_dir(self.root), "index.md")))
         self.assertIn(".claude/memory/", out)
-        self.assertIn("No records yet", out)
+        self.assertIn("No project-wide records yet", out)
 
-    def test_prints_project_wide_records_in_full_and_scoped_ones_only_in_the_index(self):
+    def test_prints_project_wide_records_in_full_and_nothing_of_scoped_ones(self):
         wide = self.add("Use pnpm, not npm", why="npm's lockfile breaks CI",
                         said="we decided to use pnpm, npm's lockfile breaks CI")
-        scoped = self.add("API payloads use snake_case", why="the mobile app expects it", paths=["src/api/**"])
+        scoped = [self.add("API payloads use snake_case", why="the mobile app expects it", paths=["src/api/**"]),
+                  self.add("Deploys go through the release script", kind="rule", tasks=["deploy"]),
+                  self.add("Run psql only against the replica", kind="rule", tools=["Bash:psql*"])]
         out = self.hook("session_start.py")
+        self.assertIn(wide["id"], out)
         self.assertIn("why: npm's lockfile breaks CI", out)
         self.assertIn('said: "we decided to use pnpm, npm\'s lockfile breaks CI"', out)
-        self.assertIn(scoped["id"], out)                    # in the index
-        self.assertNotIn("the mobile app expects it", out)  # but not in full
-        self.assertIn(wide["id"], out)
+        for rec in scoped:
+            self.assertNotIn(rec["id"], out)
+            self.assertNotIn(rec["what"], out)
+        self.assertIn("3 more records apply only to certain folders, tasks or commands", out)
 
     def test_stays_short(self):
         words = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa "

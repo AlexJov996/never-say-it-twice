@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse hook.
 
+Scoped records: when a tool call touches a file that matches a record's applies.paths, or runs a command that
+matches its applies.tools, the record (what, why, source) is added as context, at most once per session.
+
 Memory guard:
 - Claude saves records by piping the record template into scripts/remember.py. That exact command (the script,
   an optional --supersedes <id>, and a heredoc with a quoted delimiter, so nothing in it is expanded) is allowed
@@ -16,6 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hooklib  # noqa: E402
+import scopes  # noqa: E402
 import store  # noqa: E402
 from scrub import scrub  # noqa: E402
 
@@ -90,8 +94,34 @@ def guard_memory(hook_input):
     return decision("allow", "never-say-it-twice: writing a project memory record (secrets removed)", tool_input)
 
 
+def scoped_context(hook_input):
+    """Context text for the active records scoped to the paths or command of this tool call, each at most once
+    per session; None when nothing new applies."""
+    root = store.project_root(hook_input)
+    tool_name, tool_input = hook_input.get("tool_name"), hook_input.get("tool_input") or {}
+    rel_paths = scopes.paths_in_tool_input(tool_name, tool_input, root, hook_input.get("cwd"))
+    found, where = [], []
+    for rec in store.load_records(root, status="active"):
+        matched, hits = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths)
+        if matched:
+            found.append(rec)
+            where.extend(h for h in hits if h not in where)
+    found = scopes.take_undelivered(root, hook_input.get("session_id"), found)
+    if not found:
+        return None
+    target = ", ".join(where[:3]) if where else "this %s command" % tool_name
+    lines = ["never-say-it-twice: project memory that applies to %s (agreed earlier; follow it):" % target]
+    for rec in found:
+        lines.extend(hooklib.describe(rec))
+    return "\n".join(lines)
+
+
 def main(hook_input):
     result = allow_remember(hook_input) or guard_memory(hook_input)
+    if result is None and memory_target(hook_input)[0] is None:
+        context = scoped_context(hook_input)
+        if context:
+            result = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
     if result is not None:
         hooklib.emit(result)
 
