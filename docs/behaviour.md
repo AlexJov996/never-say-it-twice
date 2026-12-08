@@ -1,0 +1,103 @@
+# The full behaviour, case by case
+
+The README gives each of the six jobs in a few lines. This is the whole of what each one does, under the job it
+belongs to. Back to the [README](../README.md).
+
+## Remember the why
+
+**Remembers what was agreed, and why.** When you state a decision, rule or preference ("we use pnpm, not npm,
+because CI uses pnpm"), Claude saves it as a record before answering: what was decided, why, your exact words, and
+when. With no reason given, or one that only names a habit ("consistency"), says the rule again or says how it came
+up ("the user asked"), Claude saves it and asks you what goes wrong without it. If Claude misses one, the end-of-turn hook finds it in
+the transcript and saves it, with the reason when you gave one, also after a comma ("stop running pnpm build
+locally, it takes 10 minutes"). The next session starts with every project-wide record in Claude's context.
+
+You can say it in any language. Claude is told that a decision in another language is still a decision, and keeps
+your exact words. The end-of-turn hook knows the shapes in English, Serbian (Latin and Cyrillic), German, Spanish
+and French ("Od sada fajlove u wiki/families ne menjamo rukom, jer …"), with their reason words (jer, weil,
+porque, parce que), and keeps the record in the words you used.
+
+## Know when it ends
+
+**Knows when a rule stops applying.** A record can carry an end condition: a date, a branch merged, a tag, a file
+that appears or disappears, text that a file contains or lacks. At each session start the plugin checks them,
+retires the records whose condition is now true, and tells you: "Retired `<id>`: `<what>`, because `<condition>` is
+now true." It also checks what records and `CLAUDE.md` lines point at (paths, make targets, package scripts). When
+one of those is gone, you get "Possibly stale: …" with the way to confirm or retire it.
+
+## Only where it belongs
+
+**Applies a rule only where it belongs.** A record can be scoped to paths (`src/api/**`), commands
+(`Bash:psql*`) or task words ("migration"). A scoped rule is never shown at session start. It comes back as context
+right when Claude touches a matching file, runs a matching command, or you mention the task. Path-scoped records
+are also written as native Claude Code rules (`.claude/rules/<id>.md`), which Claude Code loads on its own for
+matching files.
+
+## Learn from failures
+
+**Learns from what went wrong.** When a command fails and a different form of it then works (`npm test` failed,
+`pnpm test` passed; `git log main` failed, `git log trunk` worked), the plugin saves a failure record: "Use
+`pnpm test`, not `npm test`", with the error as the reason. It comes back with a prompt that names the command's
+words ("the last commits on main") and right before the failing command is tried again. A failure record Claude
+saves itself, with only the command it is about, gets that command's words too. A command that ends by printing its
+own non-zero exit code (`./build.sh; echo "EXIT: $?"`) counts as failed.
+
+## Keep CLAUDE.md clean
+
+**Keeps the instructions clean.** There is only ever one active record per subject: a new decision supersedes the
+old one, also when it picks something different (yarn → pnpm, jest → vitest), and you are told in one line what
+replaced what. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates, contradictions and overlong
+lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule is replaced, not appended
+next to the one it contradicts. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use
+bun", is proposed as "| Package manager | bun |" (a row is only ever replaced by a row), and an appended row that
+contradicts it is refused. Rows of one table are compared only when their first cell is the same. An overlong
+line is split only at real sentence ends, never after initials or abbreviations ("Krsta G.", "e.g."), and every
+part keeps the line's list marker and its **bold** and `code`. `CLAUDE.md` is never changed without you.
+
+## Block repeat breaches
+
+**Stops a rule being broken again.** When a call goes through that a "never" or "don't" rule forbids (matched by
+code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
+logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
+the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
+A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
+`tee`, `cp`, `mv`, `rm` or `touch` there count, while `cat`, `grep` or `git diff` only read and count nothing.
+Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
+wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits. "Again" counts
+only with someone to blame: "install it with npm again, please" asks, it doesn't correct. Restating a decision
+("We agreed today: prices are stored as integer cents, never as floats", "As I said, ...") is no correction unless
+it blames ("... and you did it again"). A question is no correction either ("Did you store it as a float
+again?"), unless it says "I told you" or "how many times". A correction counts toward no rule when it fits none or
+two equally. Each act counts once: a correction adds nothing when that breach was already counted since your
+previous prompt, by the call that broke the rule or by a correction you just made.
+
+A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
+names: "Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a
+project-wide rule. Script names keep their colons ("Never run `pnpm db:export`"). A branch after "to", "on" or
+"onto" is part of the pattern without the preposition: "Never force-push to main" counts
+`git push --force origin main` and `git push origin main --force-with-lease`, not a force-push to another branch.
+It counts -f too: `git push -f origin main` and `git push -fu origin main` are force-pushes.
+A rule that names no command gets one from the path it names, when that path is in the project: "Don't touch
+wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read), and a
+sentence about a path that isn't there counts nothing. Rules in Serbian, German, Spanish and French are read the
+same way ("Nikad ne pokreći git stash", "Nie git stash ausführen", "N'utilise jamais npm"). The pattern is never
+broader than what was said. When a rule names no command or path the plugin can be sure of, `remember` says so;
+when it does, `remember` says what breaches are counted on. Options are no way around a pattern:
+`git -C . stash list`, `git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all
+`git stash`, while `git log stash` is not.
+
+A "never" line you wrote yourself in CLAUDE.md, `.claude/CLAUDE.md` or a `.claude/rules/*.md` file is enforced
+too. At session start each one that names a command ("Never run `npm install`") or a change to a path in the
+project ("Don't edit anything in `src/generated/`") becomes a rule record with your line as written and the time
+git blame gives it. The record's id is a hash of the line, so each line is imported once. Breaches are counted and
+the second one blocks, as for any other rule. A blocked call quotes the line and its line number. When you change
+or remove the line, its record is retired with that reason. A line that a record already states is not imported,
+and the session start doesn't print imported rules again, because CLAUDE.md already says them. Lines the plugin
+can't match ("Never commit .env") are not imported. Neither are rules files scoped to `paths:`, since those hold
+only there. A line with a qualifier after the command or path is not imported either: "Never run `git push` without
+asking me", "Don't run `rm -rf` outside tmp/", "Never run `pnpm db:export` in CI", "Never edit `src/generated/`
+unless the schema changed". Such a line holds only sometimes, and the plugin cannot tell when. The qualifiers it
+knows are words like without, unless, until, outside, except, only, before, after, while, on prod, in CI and on
+main, and "directly" for a path, plus the same words in Serbian, German, Spanish and French. "In this repo" or
+"here" is no qualifier. The first session start that sees such a line says once that it is not enforced. A record
+imported from that line by an earlier version is retired with that reason.
