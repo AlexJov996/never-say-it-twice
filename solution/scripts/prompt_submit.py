@@ -9,9 +9,11 @@ When the person says a never-rule was broken ("you used npm again", "I told you 
 have to say"), that counts as a breach of the rule, as a matched tool call does (counted_correction), so the rule
 blocks at two. The prompt must hold a correction cue and fit one never-rule better than any other: at least two
 topic words shared, or one when no other never-rule shares any. A prompt that fits none, or two equally, counts
-nothing and says nothing. Each act counts once: when a call this session made since the person's previous prompt
-was already counted as a breach of that rule (PostToolUse), the correction adds nothing and Claude is told so. Where
-each prompt came is kept as the size log.md had then, in .claude/memory/.prompts/<session> (git-ignored)."""
+nothing and says nothing. Restating a decision ("We agreed today: prices are cents") is no correction unless
+someone is blamed, and a question is none unless it says "told you" or "how many times". Each act counts once: when
+a breach of that rule was already counted this session since the person's previous prompt (a call PostToolUse
+counted, or the previous prompt's own correction), the correction adds nothing and Claude is told so. Where each
+prompt came is kept as the size log.md had then, in .claude/memory/.prompts/<session> (git-ignored)."""
 import os
 import re
 import sys
@@ -56,32 +58,53 @@ def claude_md_instruction():
             "once they accept: replace the line it contradicts, never add a second line that says otherwise.")
 
 
-# The person saying a rule was broken, in English, Serbian (Latin, Cyrillic), German, Spanish and French.
-CORRECTION_CUE = re.compile(
-    r"(?<!\w)(?:i\s+told\s+you|i\s+(?:'ve|have)?\s*said|we\s+(?:agreed|said)|stop\s+doing|how\s+many\s+times|"
-    r"rekao\s+sam|rekla\s+sam|rekli\s+smo|dogovorili\s+smo|рекао\s+сам|рекла\s+сам|рекли\s+смо|"
-    r"ich\s+hab(?:e|')?\s+(?:(?:dir|euch|es|das)\s+)?(?:doch\s+)?(?:\S+\s+){0,4}gesagt|wir\s+haben\s+gesagt|"
-    r"te\s+(?:lo\s+)?dije|os\s+dije|ya\s+dijimos|je\s+(?:te\s+l'|t'|vous\s+)ai\s+dit|on\s+a\s+dit)(?!\w)", re.I)
+# The person saying a rule was broken, in English, Serbian (Latin, Cyrillic), German, Spanish and French: "I told
+# you", "how many times", or "stop <doing it>".
+_TOLD = (r"i\s+told\s+you|how\s+many\s+times|rekao\s+sam\s+ti|rekla\s+sam\s+ti|"
+         r"рекао\s+сам\s+ти|рекла\s+сам\s+ти|"
+         r"ich\s+hab(?:e|')?\s+(?:dir|euch)\s+(?:doch\s+)?(?:\S+\s+){0,4}gesagt|te\s+(?:lo\s+)?dije|os\s+dije|"
+         r"je\s+(?:te\s+l'|t'|vous\s+)ai\s+dit")
+TOLD_CUE = re.compile(r"(?<!\w)(?:%s)(?!\w)" % _TOLD, re.I)
+CORRECTION_CUE = re.compile(r"(?<!\w)(?:%s|stop\s+\w+ing)(?!\w)" % _TOLD, re.I)
+# Restating what was said or agreed: "We agreed today: prices are cents", "As we said, ...". It corrects nothing on
+# its own; only with someone to blame ("... and you did it again", "!").
+RESTATED_CUE = re.compile(
+    r"(?<!\w)(?:i\s+(?:'ve|have)?\s*said|we\s+(?:agreed|said)|rekao\s+sam|rekla\s+sam|rekli\s+smo|dogovorili\s+smo|"
+    r"рекао\s+сам|рекла\s+сам|рекли\s+смо|"
+    r"ich\s+hab(?:e|')?\s+(?:(?:es|das)\s+)?(?:doch\s+)?(?:\S+\s+){0,4}gesagt|wir\s+haben\s+(?:\S+\s+){0,4}gesagt|"
+    r"ya\s+dijimos|on\s+a\s+dit)(?!\w)", re.I)
 # "Again" says a rule was broken only with someone to blame: "you ran npm again", "npm again?!", "opet si",
 # "du hast schon wieder", "tu as encore". "Install it with npm again, please" asks for it; it corrects nothing.
 AGAIN_CUE = re.compile(r"(?<!\w)(?:again|opet|опет|schon\s+wieder|otra\s+vez|encore)(?!\w)", re.I)
-_BLAME = re.compile(r"(?<!\w)(?:you(?:'ve|'re)?|si|ste|си|сте|du|hast|habt|has|habéis|tu|t'as|vous\s+avez)(?!\w)|[!?]\s*$",
-                    re.I)
+# "has" alone is English too ("the field has cents"): Spanish blame only before a participle ("has usado").
+_BLAME = re.compile(r"(?<!\w)(?:you(?:'ve|'re)?|si|ste|си|сте|du|hast|habt|has\s+\w+(?:ado|ido|to|cho)|habéis|tu|"
+                    r"t'as|vous\s+avez|stop)(?!\w)|[!?]\s*$", re.I)
 _REQUEST = re.compile(r"(?<!\w)(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|molim|bitte|por\s+favor|"
                       r"s'il\s+(?:te|vous)\s+pla[îi]t|stp|svp)(?!\w)", re.I)
 
 
 def is_correction(prompt):
-    """True when prompt says a rule was broken: "I told you ...", or "again" with someone to blame and no request."""
+    """True when prompt says a rule was broken: "I told you ...", "Stop doing ...", or "again" or a restated
+    decision ("we agreed", "I said") with someone to blame and no request. A question counts only with "told you"
+    or "how many times": "Did you store it as a float again?" asks."""
     prompt = prompt or ""
+    if TOLD_CUE.search(prompt):
+        return True
+    if prompt.rstrip().endswith("?"):
+        return False
     if CORRECTION_CUE.search(prompt):
         return True
-    return bool(AGAIN_CUE.search(prompt) and _BLAME.search(prompt) and not _REQUEST.search(prompt))
+    if _REQUEST.search(prompt):
+        return False
+    blamed, again = bool(_BLAME.search(prompt)), bool(AGAIN_CUE.search(prompt))
+    if RESTATED_CUE.search(prompt):
+        return blamed or again  # "ich habe pnpm gesagt" with "schon wieder"
+    return again and blamed
 
 
 # Words of the cue itself, or that say what was done rather than what about: they never make a prompt fit a rule.
 _CUE_WORDS = frozenset("""
-    told said say saying agreed many time run ran edit edited change changed file thing again wieder schon ich habe
+    told said say saying agreed stop many time run ran edit edited change changed file thing again wieder schon ich habe
     hab gesagt opet rekao rekla rekli smo sam dogovorili опет рекао рекла рекли смо сам otra vez dije dijimos encore
     dit
 """.split())
@@ -107,7 +130,8 @@ def corrected_rule(root, prompt):
     return best[0]
 
 
-_CALL_BREACH = re.compile(r"^- \S+ breach ([a-z][a-z0-9-]+): session (\S+) ran ")
+# A breach counted in log.md: by a call this session ran, or by what the person said (an earlier correction).
+_COUNTED_BREACH = re.compile(r"^- \S+ breach ([a-z][a-z0-9-]+): session (\S+)(?: ran |: said by the person )")
 
 
 def _log_path(root):
@@ -128,23 +152,28 @@ def previous_prompt_at(root, session):
         return 0
 
 
-def mark_prompt(root, session):
+def log_size(root):
     try:
-        size = os.path.getsize(_log_path(root))
+        return os.path.getsize(_log_path(root))
     except OSError:
-        size = 0
-    store._write_text(_prompt_mark(root, session), "%d\n" % size)
+        return 0
+
+
+def mark_prompt(root, session, size=None):
+    """Keep where log.md was when this prompt came (size; by default its size now)."""
+    store._write_text(_prompt_mark(root, session), "%d\n" % (log_size(root) if size is None else size))
 
 
 def counted_since(root, rec_id, session, offset):
-    """True when log.md shows, after offset, a call of this session counted as a breach of rec_id."""
+    """True when log.md shows, after offset, a breach of rec_id counted in this session: by a call it ran, or by
+    a correction the person made (so two corrections in a row are one act)."""
     try:
         with open(_log_path(root), "rb") as f:
             f.seek(offset if offset <= os.path.getsize(_log_path(root)) else 0)  # a rewritten log: read it all
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return False
-    return any(m and m.group(1) == rec_id and m.group(2) == str(session) for m in map(_CALL_BREACH.match, lines))
+    return any(m and m.group(1) == rec_id and m.group(2) == str(session) for m in map(_COUNTED_BREACH.match, lines))
 
 
 def counted_correction(hook_input):
@@ -156,9 +185,9 @@ def counted_correction(hook_input):
     if rec is None:
         return None
     if counted_since(root, rec["id"], session, previous_prompt_at(root, session)):
-        return ('never-say-it-twice: the person says the rule %s ("%s") was broken. The call that broke it was already '
-                "counted (breach %d of %d), so this is not counted again: one act, one breach. Own the mistake, and "
-                "keep the rule from here on." % (rec["id"], rec["what"], rec["breaches"], store.BLOCK_AT))
+        return ('never-say-it-twice: the person says the rule %s ("%s") was broken. That was already counted since '
+                "their previous prompt (breach %d of %d), so this is not counted again: one act, one breach. Own the "
+                "mistake, and keep the rule from here on." % (rec["id"], rec["what"], rec["breaches"], store.BLOCK_AT))
     said = 'said by the person "%s"' % store._one_line(scrub(prompt), 120)
     rec = store.record_breach(root, rec["id"], hook_input.get("session_id"), said, ran=False)
     return enforce.breach_note([rec], said_by_person=True)
@@ -193,8 +222,11 @@ def build(hook_input):
 def main(hook_input):
     root = store.project_root(hook_input)
     store.ensure_store(root)
+    came_at = log_size(root)
     out = build(hook_input)
-    mark_prompt(root, hook_input.get("session_id"))  # after build: a correction looks back to the previous prompt
+    # After build, which looks back to the previous prompt; marked where this prompt came, so the next prompt also
+    # sees a breach this one counted.
+    mark_prompt(root, hook_input.get("session_id"), came_at)
     if capture.wants_capture(hook_input.get("prompt")):
         capture.mark(root, hook_input.get("session_id"))
     else:

@@ -347,10 +347,39 @@ class CorrectionTest(HookCase):
     def test_a_second_correction_makes_it_block(self):
         rec = self.npm_rule()
         self.say("you used npm again, I told you we use pnpm")
+        self.say("ok, carry on")  # a correction right after another one is about the same act: see below
         out = self.say("npm AGAIN? how many times do I have to say pnpm")
         stored = store.get_record(self.root, rec["id"])
         self.assertEqual((stored["breaches"], stored["enforce"]), (2, "block"))
         self.assertIn("From now on the plugin blocks it", out)
+
+    def test_a_restated_decision_or_a_question_is_no_correction(self):
+        import prompt_submit
+        self.add("Never store prices as floats", kind="rule")
+        for prompt in ("We agreed today: prices are stored as integer cents, never as floats.",
+                       "As we agreed, prices are cents", "I said earlier that prices are cents",
+                       "We said prices are integers, remember?", "Did you store the price as a float again?",
+                       "We agreed the price field has cents, never floats"):  # "has" is Spanish blame only
+            with self.subTest(prompt):
+                self.assertIsNone(prompt_submit.corrected_rule(self.root, prompt))
+
+    def test_a_correction_with_blame_still_finds_the_rule(self):
+        import prompt_submit
+        rec = self.add("Never store prices as floats", kind="rule")
+        for prompt in ("I told you never to store prices as floats", "You stored a price as a float again!",
+                       "We agreed on no floats and you did it again", "Stop storing prices as floats"):
+            with self.subTest(prompt):
+                found = prompt_submit.corrected_rule(self.root, prompt)
+                self.assertEqual(found and found["id"], rec["id"])
+
+    def test_two_corrections_with_no_call_between_count_one_breach(self):
+        rec = self.npm_rule()
+        self.say("You used npm again!")
+        out = self.say("You used npm again!")
+        stored = store.get_record(self.root, rec["id"])
+        self.assertEqual((stored["breaches"], stored["enforce"]), (1, "remind"))
+        self.assertIn("already counted", out)
+        self.assertNotIn("counted as a breach", out)
 
     def test_again_with_blame_is_a_correction(self):
         for prompt in ("npm again?!", "you ran npm again", "you're using npm again", "opet si pokrenuo npm",
@@ -360,6 +389,7 @@ class CorrectionTest(HookCase):
                 self.say(prompt)
                 self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 1)
                 store.retire(self.root, rec["id"], "next prompt")
+                self.say("ok")  # a new act: not the same one corrected twice
 
     def test_corrections_in_other_languages(self):
         for prompt in ("opet si koristio npm, rekao sam pnpm", "schon wieder npm, ich habe pnpm gesagt",
@@ -369,6 +399,7 @@ class CorrectionTest(HookCase):
                 self.say(prompt)
                 self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 1)
                 store.retire(self.root, rec["id"], "next language")
+                self.say("ok")  # a new act: not the same one corrected twice
 
     def test_no_cue_or_no_rule_counts_nothing(self):
         rec = self.npm_rule()

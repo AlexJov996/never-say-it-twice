@@ -55,9 +55,13 @@ the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turn
 A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
 `tee`, `cp`, `mv`, `rm` or `touch` there count, while `cat`, `grep` or `git diff` only read and count nothing.
 Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
-wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits ("again" counts only with someone to blame:
-"install it with npm again, please" asks, it doesn't correct), and to none
-when it fits no rule or two equally, or when the call you mean was already counted since your previous prompt.
+wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits. "Again" counts
+only with someone to blame: "install it with npm again, please" asks, it doesn't correct. Restating a decision
+("We agreed today: prices are stored as integer cents, never as floats", "As I said, ...") is no correction unless
+it blames ("... and you did it again"). A question is no correction either ("Did you store it as a float
+again?"), unless it says "I told you" or "how many times". A correction counts toward no rule when it fits none or
+two equally. Each act counts once: a correction adds nothing when that breach was already counted since your
+previous prompt, by the call that broke the rule or by a correction you just made.
 
 A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
 names: "Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a
