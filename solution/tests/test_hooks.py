@@ -1355,6 +1355,18 @@ class ProjectRootTest(unittest.TestCase):
         self.assertTrue(scopes_match(moved, "Edit", {"file_path": os.path.join(self.web, "src", "api", "client.ts")},
                                      self.repo))
 
+    def test_a_stray_store_with_only_records_is_moved(self):
+        app = os.path.join(self.repo, "app")
+        rec = store.new_record("decision", "Use pnpm, not npm", who="person")
+        store.write_record(app, rec)  # records/ only: no index.md, no log.md
+        os.rename(store.record_path(app, rec["id"]), os.path.join(store.records_dir(app), "pnpm.md"))  # named by hand
+        self.assertEqual(os.listdir(store.memory_dir(app)), ["records"])
+        out = self.start(self.repo)
+        self.assertEqual(len([l for l in out.splitlines() if "Moved 1 record from app/.claude/memory/" in l]), 1, out)
+        self.assertEqual(store.get_record(self.repo, rec["id"])["what"], "Use pnpm, not npm")
+        self.assertEqual(store.load_records(app), [])
+        self.assertNotIn("Moved", self.start(self.repo))
+
     def test_nested_repositories_and_dependency_folders_are_not_searched(self):
         for folder in (os.path.join(self.repo, "vendor-repo"), os.path.join(self.repo, "node_modules", "pkg")):
             if folder.endswith("vendor-repo"):
@@ -1884,6 +1896,51 @@ class FindingsRegressionTest(HookCase):
         self.assertIn(always, self.wide_block(out))
         self.assertNotIn("already in CLAUDE.md", out)
         self.assertNotIn("repeats", self.hook("tidy.py"))
+
+    SECRET_READS = ("cat .env.dev", "head -3 .env.dev", "grep KEY .env.dev", "cat .env.dev | head",
+                    "source .env.dev && echo $LAB_API_KEY")
+
+    def test_f26_a_secret_file_is_refused_through_bash_on_a_capture_turn(self):
+        self.write(".env.dev", "LAB_API_KEY=lab-key-ABCDEF0123456789\n")
+        self.write(".env.example", "LAB_API_KEY=changeme\n")
+        for command in self.SECRET_READS + ("cat .env.example",):  # a plain turn: nothing to save
+            with self.subTest(plain=command):
+                self.assertNotEqual(self.decision_before("Bash", {"command": command}), "deny")
+        self.prompt("Remember that the lab key lives in .env.dev")
+        for command in self.SECRET_READS + (". .env.dev",):
+            with self.subTest(capture=command):
+                out = self.call("pre_tool_use.py", "PreToolUse", "Bash", {"command": command})
+                self.assertEqual(out.get("permissionDecision"), "deny")
+                self.assertIn(".env.dev holds secrets", out["permissionDecisionReason"])
+        self.assertNotEqual(self.decision_before("Bash", {"command": "cat .env.example"}), "deny")
+        save = hooklib.remember_command(SESSION).replace("<the decision, rule or fact, in one line>",
+                                                         "The lab key lives in .env.dev")
+        self.assertEqual(self.decision_before("Bash", {"command": save}), "allow")  # names the file, reads nothing
+
+    def test_f27_the_saved_line_is_scrubbed(self):
+        self.write(".env", "LAB_API_KEY=lab-key-ABCDEF0123456789\n")
+        out = self.remember("fact", "The dev key is lab-key-ABCDEF0123456789")
+        self.assertNotIn("lab-key-ABCDEF0123456789", out)
+        self.assertIn("The dev key is [removed]", out)
+        [rec] = store.load_records(self.root, status="active")
+        again = self.remember("fact", "The dev key is lab-key-ABCDEF0123456789, from the lab", id=rec["id"])
+        self.assertNotIn("lab-key-ABCDEF0123456789", again)
+        other = self.remember("fact", "The lab dev key lab-key-ABCDEF0123456789 is the staging one")
+        self.assertIn("replaces", other)
+        self.assertNotIn("lab-key-ABCDEF0123456789", other)
+        self.assertIn('("The dev key is [removed], from the lab")', other)
+
+    def test_f33_one_subject_whatever_the_unicode_form(self):
+        import unicodedata
+        said = "Ne menjaj čvorove ručno"
+        self.remember("decision", unicodedata.normalize("NFC", said))
+        out = self.remember("decision", unicodedata.normalize("NFD", said))
+        self.assertIn("replaces", out)
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], unicodedata.normalize("NFD", said))  # kept as given
+        import stop
+        found = {"said": unicodedata.normalize("NFC", said), "kind": "decision", "what": said}
+        self.assertTrue(stop.already_recorded(found, [dict(rec, source=dict(rec["source"], said=rec["what"]))], ""))
 
 
 class UnresolvedFailureTest(HookCase):

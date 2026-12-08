@@ -31,6 +31,7 @@ import conditions  # noqa: E402
 import enforce  # noqa: E402
 import hooklib  # noqa: E402
 import store  # noqa: E402
+from scrub import env_secrets, scrub  # noqa: E402
 
 
 def parse(text):
@@ -147,30 +148,36 @@ def main(argv):
     supersedes = None
     if len(argv) >= 2 and argv[0] == "--supersedes":
         supersedes = argv[1]
+    root = store.project_root()
+    secrets = env_secrets(root)
+
+    def say(line, stream=sys.stdout):
+        # The record on disk is scrubbed of the project's .env values too (store._write_text); what is echoed here
+        # must be as well, or the value the record left out is printed into the session.
+        stream.write(scrub(line, secrets) + "\n")
+
     try:
         rec = complete(parse(sys.stdin.read()))
         store.validate(rec)
-        root = store.project_root()
         note = settle_until(rec, root)
         narrowed = enforce.narrow_to_what(rec)
         rec, old = store.add_record(root, rec, supersedes=supersedes)
     except ValueError as err:
-        sys.stderr.write("never-say-it-twice: record not saved: %s\n" % err)
+        say("never-say-it-twice: record not saved: %s" % err, sys.stderr)
         return 1
-    print("never-say-it-twice: saved %s (%s): %s" % (rec["id"], rec["kind"], store._one_line(rec["what"], 120)))
-    print("  file: .claude/memory/records/%s.md" % rec["id"])
+    say("never-say-it-twice: saved %s (%s): %s" % (rec["id"], rec["kind"], store._one_line(rec["what"], 120)))
+    say("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
-        print(store.replaced_line(rec))
+        say(store.replaced_line(rec))
     if store.kept_line(rec):
-        print(store.kept_line(rec))
+        say(store.kept_line(rec))
     if narrowed:
-        print("  narrowed to what you said: %s (the sentence names %s; the patterns did not)"
-              % (", ".join(narrowed), " and ".join(enforce.target_words(rec))))
+        say("  narrowed to what you said: %s (the sentence names %s; the patterns did not)"
+            % (", ".join(narrowed), " and ".join(enforce.target_words(rec))))
     for line in (note, enforce.enforced_on(rec, root), reason_note(rec)):
         if line:
-            print("  " + line)
+            say("  " + line)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

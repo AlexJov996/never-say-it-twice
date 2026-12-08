@@ -22,6 +22,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager
 
 from scrub import REMOVED, env_secrets, scrub
@@ -266,7 +267,9 @@ def adopt_stray_stores(root):
     """Move the records of each stray store (see stray_stores) into the root's store, with their paths made
     relative to the root, so a session started anywhere in the repository sees them. A record the root already
     has (same id) keeps the root's copy. Both logs say what moved; the stray store is left with an empty index.
-    Returns one line per store moved, for the session start."""
+    Returns one line per store moved, for the session start. A stray store may hold records/ alone, with no
+    index.md or log.md (both are written fresh), and files named otherwise than their ids: each file read is the
+    file removed."""
     notes = []
     for folder in stray_stores(root):
         prefix = os.path.relpath(folder, root).replace(os.sep, "/")
@@ -274,7 +277,7 @@ def adopt_stray_stores(root):
         with _locked(root):
             ensure_store(root)
             have = {r["id"] for r in load_records(root)}
-            for rec in load_records(folder):
+            for path, rec in record_files(folder):
                 if rec["id"] not in have:
                     rec["applies"]["paths"] = [_under(prefix, p) for p in rec["applies"]["paths"]]
                     tools = []
@@ -286,8 +289,12 @@ def adopt_stray_stores(root):
                     rec["applies"]["tools"] = tools
                     write_record(root, rec)
                     append_log(root, "moved-in", rec["id"], "from %s/.claude/memory/" % prefix)
+                    have.add(rec["id"])
                     moved += 1
-                os.unlink(record_path(folder, rec["id"]))
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass  # removed meanwhile: nothing left to move
             rebuild_index(root)
         rebuild_index(folder, [])
         _append_text(os.path.join(memory_dir(folder), "log.md"),
@@ -669,22 +676,27 @@ def get_record(root, rec_id):
         return None
 
 
-def load_records(root, status=None):
-    """Every record that reads cleanly, sorted by id. Pass status="active" for only the active ones."""
+def record_files(root):
+    """(path, record) for every record file that reads cleanly, by file name. A file may be named otherwise than
+    its id (a store put together by hand)."""
     folder = records_dir(root)
     if not os.path.isdir(folder):
         return []
-    records = []
+    out = []
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".md") or name.startswith("."):
             continue
+        path = os.path.join(folder, name)
         try:
-            rec = read_record(os.path.join(folder, name))
+            out.append((path, read_record(path)))
         except (OSError, ValueError, UnicodeDecodeError):
             continue  # a broken or hand-mangled file must never stop a hook
-        if status is None or rec["status"] == status:
-            records.append(rec)
-    return records
+    return out
+
+
+def load_records(root, status=None):
+    """Every record that reads cleanly, sorted by file name (the id). Pass status="active" for only the active ones."""
+    return [rec for _, rec in record_files(root) if status is None or rec["status"] == status]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1084,9 +1096,15 @@ def normalise_tool(pattern):
     return tool.strip().lower(), command.lower()
 
 
+def nfc(text):
+    """text in one Unicode form: "č" typed as c and a combining caron is the precomposed "č". For comparing only;
+    a record keeps its text as given."""
+    return unicodedata.normalize("NFC", text or "")
+
+
 def topic_words(text):
     words = set()
-    for word in re.findall(r"\w+", text.lower().replace("'", "")):  # letters of any script: č, ш, ü
+    for word in re.findall(r"\w+", nfc(text).lower().replace("'", "")):  # letters of any script: č, ш, ü
         if len(word) < 3 or word in _STOPWORDS or word.isdigit():
             continue
         if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
@@ -1100,9 +1118,10 @@ _EDGE_PUNCT = "`'\"“”‘’()[]{}<>,;:!?*"
 
 def _chunks(text):
     """The whitespace-separated words of text, lower case, without the quotes and punctuation around them (a dot
-    only at the end: "v2." is v2, "3.11" stays)."""
+    only at the end: "v2." is v2, "3.11" stays). NFC first, so a word with a combining mark and its precomposed
+    twin are one chunk, digits or not."""
     out = []
-    for raw in text.lower().replace("’", "'").split():
+    for raw in nfc(text).lower().replace("’", "'").split():
         word = raw.strip(_EDGE_PUNCT).rstrip(".").strip(_EDGE_PUNCT)
         if word:
             out.append(word)

@@ -43,7 +43,9 @@ Besides "we decided", "always" and "never", the end-of-turn hook reads these sha
 that appears or disappears, text that a file contains or lacks. At each session start the plugin checks them,
 retires the records whose condition is now true, and tells you: "Retired `<id>`: `<what>`, because `<condition>` is
 now true." It also checks what records and `CLAUDE.md` lines point at (paths, make targets, package scripts). When
-one of those is gone, you get "Possibly stale: …" with the way to confirm or retire it.
+one of those is gone, you get "Possibly stale: …" with the way to confirm or retire it. A gone path that git shows
+renamed, in the working tree or in the last commit (`git mv docs/a.md docs/brief.md`), is followed by its new name
+("(maybe docs/brief.md?)"); only when git shows no rename is the closest file name offered as a guess.
 
 The until forms it checks: `never`; `after 2027-01-31` (also `2027/01/31`, `31 January 2027`, `Jan 31 2027`); a
 date as day.month.year or day/month/year with a two- or four-digit year (`31.01.2027`, `31/01/27`), alone or after
@@ -158,7 +160,14 @@ most of the shorter line and a fair part of the longer one: a short table row do
 names the same things, and a record is not left out of the session start as "already in CLAUDE.md" because such a
 paragraph shares a few of its words. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use
 bun", is proposed as "| Package manager | bun |" (a row is only ever replaced by a row), and an appended row that
-contradicts it is refused. Rows of one table are compared only when their first cell is the same. An overlong line is
+contradicts it is refused. Rows of one table are compared only when their first cell is the same. An added line is
+also checked against the memory: one that contradicts an active project-wide rule, decision or preference is refused
+with the record quoted ('this adds "- Install with pnpm, not bun." to CLAUDE.md, but the project memory says
+otherwise: dec-… "We use bun to install, not pnpm" (person, 2026-12-08). Change the record with
+/never-say-it-twice:remember or leave the line out.'), also when no `CLAUDE.md` line says the opposite. A line that
+says what a record says is fine, and failures and scoped records never refuse a line. Words are compared in one
+Unicode form, so "č" typed as c and a combining caron is the same letter as the precomposed "č": two records that
+differ only so are one subject, and the newer replaces the older; a record keeps its text as given. An overlong line is
 split only at real sentence ends, never after initials or abbreviations ("Krsta G.", "e.g."), and every part keeps
 the line's list marker and its **bold** and `code`. `CLAUDE.md` is never changed without you.
 
@@ -321,4 +330,8 @@ The `.env` files read for values are every file in the project root named `.env`
 `.env.ci.local`, `.env.preview`), except templates that hold no real values: a name with `.example`, `.sample`,
 `.template` or `.dist` in it. While a turn is saving memory, a Read of `.env`, `.env.*`, `.envrc`, `*.pem`,
 `credentials*` or `.netrc` is refused, again except templates: `.env.example` and `credentials.example.json` can be
-read.
+read. The same holds for a Bash command on such a turn: when a path it names, or what `source` or `.` loads, is such a
+file (`cat .env.dev`, `head -3 .env.dev`, `grep KEY .env.dev`, `cat .env.dev | head`, `source .env.dev && echo
+$LAB_API_KEY`), it is refused with the same reason, naming the file. On a turn that saves nothing these run as
+usual. What `remember.py` prints (the saved line, the line saying what it replaced, its notes) is scrubbed the same
+way as the record, `.env` values included, so the session never sees the value the record left out.

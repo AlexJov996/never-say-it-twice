@@ -468,6 +468,28 @@ class ClaudeMdGuardTest(TidyCase):
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("line 5 already says this", out["permissionDecisionReason"])
 
+    def test_a_line_that_contradicts_an_active_record_is_refused(self):
+        path = self.claude_md(CLAUDE_MD.replace("- Use yarn to install dependencies.\n", ""))
+        rec = self.decide("We use bun to install, not pnpm", who="person")
+        add = lambda line: self.pre("Edit", {"file_path": path, "old_string": "- Indent with 2 spaces.\n",
+                                             "new_string": "- Indent with 2 spaces.\n%s\n" % line})
+        out = add("- Install with pnpm, not bun.")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertEqual(out["permissionDecisionReason"], (
+            'never-say-it-twice: this adds "- Install with pnpm, not bun." to CLAUDE.md, but the project memory says '
+            'otherwise: %s "We use bun to install, not pnpm" (person, %s). Change the record with '
+            "/never-say-it-twice:remember or leave the line out." % (rec["id"], rec["source"]["when"][:10])))
+        self.assertEqual(add("- Install with bun."), {})  # says what the memory says: fine
+
+    def test_only_project_wide_rules_decisions_and_preferences_refuse_a_line(self):
+        path = self.claude_md(CLAUDE_MD.replace("- Use yarn to install dependencies.\n", ""))
+        self.decide("We use bun to install, not pnpm", paths=["tools/**"])
+        self.decide("We use bun to install, not pnpm", kind="failure", tools=["Bash:pnpm install*"])
+        retired = self.decide("Install with bun, never pnpm", kind="rule")
+        store.update_field(self.root, retired["id"], "status", "retired")
+        self.assertEqual(self.pre("Edit", {"file_path": path, "old_string": "- Indent with 2 spaces.\n",
+                                           "new_string": "- Indent with 2 spaces.\n- Install with pnpm.\n"}), {})
+
     def test_other_files_are_not_guarded(self):
         self.claude_md()
         path = self.claude_md("- Use yarn\n", rel="docs/notes.md")

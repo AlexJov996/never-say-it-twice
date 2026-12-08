@@ -192,15 +192,17 @@ are kept out of git by the store's own `.gitignore`.
 
 **`CLAUDE.md` changes are only ever proposed.** The plugin never writes to `CLAUDE.md`. It proposes edits as exact
 old line → new line. If Claude tries to add a line that contradicts or repeats one that stays, the edit is refused
-and the line to replace is quoted.
+and the line to replace is quoted. A line that contradicts an active project-wide rule, decision or preference in
+the memory is refused too, with the record quoted: change the record with `/never-say-it-twice:remember`, or leave the
+line out.
 
 ## Hooks
 
 | Hook | Listens to | What it does |
 |---|---|---|
-| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` in the project if missing (see `<project>` above), and moves to the top of the repository a store an older version left in a subfolder. Retires records whose `until` is now true. Keeps the not-found failures an earlier session left with no working form after them. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed: at most three duplicate, contradiction or dead-pointer lines (then "N more"; a contradiction ends with the line it would become) and one line counting overlong lines, which Claude mentions only when the prompt is about `CLAUDE.md` or the memory. Gives Claude the index, every project-wide record and every never-rule whatever its scope (first, with what it is enforced on); other scoped records are only counted. |
+| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` in the project if missing (see `<project>` above), and moves to the top of the repository a store an older version left in a subfolder (also one with only `records/`, whatever its files are named). Retires records whose `until` is now true. Keeps the not-found failures an earlier session left with no working form after them. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed: at most three duplicate, contradiction or dead-pointer lines (then "N more"; a contradiction ends with the line it would become) and one line counting overlong lines, which Claude mentions only when the prompt is about `CLAUDE.md` or the memory. Gives Claude the index, every project-wide record and every never-rule whatever its scope (first, with what it is enforced on); other scoped records are only counted. |
 | `UserPromptSubmit` | every prompt | Brings back records whose task words are in the prompt; a never-rule about a command comes back when the prompt names its subcommand ("push" for `git push --force`), with a line to keep the rule in the answer too and never offer the forbidden command as a fallback. Adds the standing instruction and a filled-in template for saving a record. When the prompt is about `CLAUDE.md`, tells Claude to ask tidy for a replace-not-append proposal first. Marks the turn as saving memory when the prompt asks for something to be remembered. |
-| `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved. Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Denies a Bash command that repeats a known failure while what it needs (a branch, a file, a package script, a make target) is checked to be still missing, and logs "denied". Refuses a `CLAUDE.md` line or table row that contradicts or repeats one that stays. Otherwise adds the scoped records that match the file or command as context, and, for a call with the program and subcommand of a blocking never-rule (`git push origin master`), the rule and a line not to fall back to the forbidden form. |
+| `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved, and a Bash command that reads or sources one (`cat .env.dev`, `source .env.dev`). Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Denies a Bash command that repeats a known failure while what it needs (a branch, a file, a package script, a make target) is checked to be still missing, and logs "denied". Refuses a `CLAUDE.md` line or table row that contradicts or repeats one that stays, or that contradicts an active project-wide record. Otherwise adds the scoped records that match the file or command as context, and, for a call with the program and subcommand of a blocking never-rule (`git push origin master`), the rule and a line not to fall back to the forbidden form. |
 | `PostToolUse` | same tools | Checks and indexes a record file Claude wrote. Keeps a failure seen in a command's output, or turns a pending failure into a failure record when a different form of the command works. Counts a breach when a finished call matches a never-rule, and switches the rule to block at two. |
 | `PostToolUseFailure` | `Bash` | Keeps the failed command and its first error lines (scrubbed) as a pending failure. A failed call is never a breach. |
 | `Stop` | end of every turn | Ends the turn's memory-saving mark. Keeps the turn's failures that say something is missing and that no working form followed. Saves any decision the person stated in this turn that Claude did not record. |
@@ -221,7 +223,9 @@ project's `.env` files wherever they appear. Only the value goes, so the record 
 `api.example.org`, `2.0.1-beta.3`) is no secret by its shape and is kept, unless its name says secret. The files
 scanned for values are every `.env` and `.env.*` in the project root (`.env.dev`, `.env.ci.local`, ...), except
 templates: a name with `.example`, `.sample`, `.template` or `.dist` in it. While a turn is saving memory, a Read of
-`.env`, `.env.*`, `.envrc`, `*.pem`, `credentials*` or `.netrc` is refused, templates again excepted. See
+`.env`, `.env.*`, `.envrc`, `*.pem`, `credentials*` or `.netrc` is refused, templates again excepted, and so is a Bash
+command that names such a file or sources it (`cat .env.dev`, `grep KEY .env.dev`, `source .env.dev`). The line
+`remember.py` prints after a save is scrubbed like the record. See
 [docs/behaviour.md](docs/behaviour.md#no-secrets). [solution/tests/e2e_secrets.sh](solution/tests/e2e_secrets.sh) runs a real
 session that plants an API key, a GitHub token and a `.env` password, then greps everything the plugin keeps
 (`.claude/memory`, `.claude/rules`, `CLAUDE.md` and the plugin's own files) for each value, and fails if any is there.
@@ -244,6 +248,9 @@ session that plants an API key, a GitHub token and a `.env` password, then greps
 - A reason in a second sentence after a choice is taken only when it speaks against something ("GSAP alone janks on Safari"); "it's nicer" is not.
 - A record that would replace a blocking or already broken rule, even one that only says it again, is saved beside it; the rule ends only with unblock or retire.
 - The plugin never writes `CLAUDE.md`; it only proposes edits.
+- A record scoped to paths is shown for a Read of a file there and for a shell command that writes there (`sed -i`), but not for one that only reads it (`cat`).
+- `git push --mirror` under a rule that blocks force-pushes gets the rule as context ("this command is the one a blocking rule is about"), not a deny, though a mirror push can overwrite branches.
+- On a turn that saves memory, a Bash command is refused when any word of it names a secrets file, also one it only mentions (`git rm --cached .env`); a secrets file named without a "." or "/" (`cat credentials`) is not caught through Bash.
 
 ## Tests and evals
 
