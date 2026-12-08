@@ -13,6 +13,7 @@ plain scalars, single quotes and block lists, so a record edited by hand still l
 
 Python 3.9+, standard library only.
 """
+import collections
 import copy
 import fcntl
 import hashlib
@@ -968,12 +969,14 @@ def rebuild_index(root, records=None):
 # Same subject: so a new record supersedes an old one instead of sitting next to it
 
 
+# Words that say nothing about a subject. Number words go like digits ("one layout pass").
 _STOPWORDS = set("""
 a an the and or but if then else when while for to of in on at by with without from into onto over under about
 as is are was were be been being do does did done doing have has had it its this that these those there here
 we you i me my our your they them their he she his her not no never always only just also all any some every
 each other than too very can could should would must may might shall will wont dont doesnt cant isnt use uses
 used using make makes made please keep stop start instead via per so such what which who how why where again
+one two three four five six seven eight nine ten
 """.split())
 
 
@@ -1027,25 +1030,190 @@ ALTERNATIVES = (
 )
 _NEGATORS = {"not", "never", "no", "dont", "avoid", "without", "instead", "over", "than", "stop", "nor", "except",
              "drop", "dropped", "replace", "replaced", "away"}
+# Words that choose the tool up to three words after them: "use pnpm", "prefer vitest", "switch to drizzle", "we're
+# on pnpm". The foreign use-verbs (tidy.FOREIGN_USE_VERBS: "koristimo pnpm", "wir verwenden pnpm") count too.
+_CHOOSERS = {"use", "using", "uses", "prefer", "prefers", "preferred", "chose", "choose", "chosen", "pick", "picked",
+             "adopt", "adopted"}
+_CHOOSER_PAIRS = {("switch", "to"), ("switched", "to"), ("move", "to"), ("moved", "to"), ("go", "with"),
+                  ("going", "with"), ("stick", "with"), ("stay", "on"), ("standardise", "on"),
+                  ("standardize", "on"), ("standardised", "on"), ("standardized", "on")}
+# A word after a tool that makes the tool the head of a command, not a choice: "pnpm test", "prisma db push",
+# "docker compose up". An option ("prettier --write") and a script name ("pnpm db:push") do the same.
+_SUBCOMMANDS = frozenset("""
+    run exec test tests install i add remove rm ci dlx build dev start lint db migrate generate push pull compose up
+    down init check format publish update upgrade audit studio introspect seed deploy watch serve preview typecheck
+    why list ls outdated link unlink prune store config cache login logout create
+""".split())
+# Token kinds that stand for more than a word. Each still counts as a word of its sentence.
+_CODE, _PATH, _SCRIPT, _OPTION = "\x00code", "\x00path", "\x00script", "\x00option"
+_EDGE = "\"'*_()[]{}<>,;:!?.|"
+Token = collections.namedtuple("Token", "word raw ends")  # ends: a comma, colon or sentence end follows it
+
+
+def _normal_word(word):
+    return {"postgresql": "postgres", "tab": "tabs", "space": "spaces"}.get(word, word)
+
+
+def _sentences(text):
+    """The text as sentences of Tokens. A backticked span of one word is that word, any other span _CODE (its
+    text in raw); a path or file name (prisma/schema.prisma, vitest.config.ts, .prettierrc) _PATH; a script name
+    (db:push) _SCRIPT; an option (--write) _OPTION."""
+    text = re.sub(r"\bwe['’]?re\b", "we are", text.lower()).replace("’", "'").replace("-case", "case")
+    sentences, current = [], []
+    for m in re.finditer(r"`[^`]*`[^\s`]*|[^\s`]+", text):
+        raw = m.group(0)
+        tail = re.search(r"[^\w`/*]*$", raw).group(0)
+        gap = re.match(r"\s*", text[m.end():]).group(0)
+        ends_sentence = "\n" in gap or bool(re.search(r"[.!?;]", tail)) and (m.end() == len(text) or bool(gap))
+        ends = ends_sentence or bool(re.search(r"[,:)\]—|]", tail))
+        if raw.startswith("`"):
+            inner = raw[1:raw.index("`", 1)].strip()
+            if re.fullmatch(r"\w+", inner):
+                current.append(Token(_normal_word(inner), inner, ends))
+            elif inner:
+                current.append(Token(_CODE, " ".join(inner.split()), ends))
+        else:
+            lead = raw.lstrip("\"'*_([{<")
+            core = raw.strip(_EDGE)
+            if not core:
+                pass
+            elif lead.startswith("-"):
+                current.append(Token(_OPTION, core, ends))
+            elif "/" in core or "." in core or (lead.startswith(".") and core):
+                current.append(Token(_PATH, core, ends))
+            elif ":" in core:
+                current.append(Token(_SCRIPT, core, ends))
+            else:
+                words = re.findall(r"\w+", core.replace("'", ""))
+                for i, word in enumerate(words):
+                    current.append(Token(_normal_word(word), word, ends and i == len(words) - 1))
+        if ends_sentence and current:
+            sentences.append(current)
+            current = []
+    if current:
+        sentences.append(current)
+    return sentences
+
+
+def _heads_command(sentence, i):
+    """Whether the tool at sentence[i] is the first word of a command: "pnpm test", "pnpm db:push"."""
+    if sentence[i].ends or i + 1 >= len(sentence):
+        return False
+    after = sentence[i + 1].word
+    return after in (_SCRIPT, _OPTION) or after in _SUBCOMMANDS
+
+
+_foreign_use = []  # tidy.FOREIGN_USE_VERBS compiled, once (tidy imports store, so not at import time)
+
+
+def _chooses(words, i):
+    """Whether a choosing word comes up to three words before words[i]."""
+    if not _foreign_use:
+        import tidy
+        _foreign_use.append(re.compile(r"(?:%s)$" % tidy.FOREIGN_USE_VERBS))
+    start = max(0, i - 3)
+    if _CHOOSERS & set(words[start:i]) or any(_foreign_use[0].match(w) for w in words[start:i]):
+        return True
+    for j in range(max(1, start), i):
+        if (words[j - 1], words[j]) in _CHOOSER_PAIRS or words[j] == "on" and words[max(0, j - 2):j] == ["we", "are"]:
+            return True
+    return False
+
+
+def _lone_value(text):
+    """The value of a "key: value" line when it is one word, a version after it allowed: "pnpm" from "Package
+    manager: pnpm", "Package manager: pnpm, v9" (a table row of three cells) and "Database: PostgreSQL 16"."""
+    m = re.match(r"^\s*(?:[-*+]|\d+[.)])?\s*[^:`]{1,60}:\s+(.+?)\s*$", text)
+    value = m.group(1).split(",")[0].strip("`*_ .;!") if m else ""
+    m = re.fullmatch(r"(\w+)(?:\s+\(?v?\d[\w.]*\)?)?", value)
+    return _normal_word(m.group(1).lower()) if m else ""
+
+
+def _phrase_start(sentence, i):
+    """Where the phrase of sentence[i] starts: after the last comma, colon or the like before it."""
+    j = i - 1
+    while j >= 0 and not sentence[j].ends:
+        j -= 1
+    return j + 1
 
 
 def choices(text):
-    """{group index: (chosen words, rejected words)} for the ALTERNATIVES the text names. A word is rejected when
-    a negating word comes up to three words before it: "use pnpm, not npm", "prefer vitest over jest"."""
-    words = re.findall(r"[a-z0-9_]+", text.lower().replace("'", "").replace("-case", "case"))
-    words = ["postgres" if w == "postgresql" else ("tabs" if w == "tab" else ("spaces" if w == "space" else w))
-             for w in words]
+    """{group index: (chosen words, rejected words)} for the ALTERNATIVES the text chooses among. A tool named
+    counts only where the sentence is about choosing it:
+    - a choosing word comes up to three words before it ("use pnpm", "switch to drizzle", "we're on pnpm"), or a
+      negating word, which rejects it ("not npm", "instead of jest", "prefer vitest over jest");
+    - or the sentence names two tools of the group ("Don't use npm, we use pnpm");
+    - or it is the value of a table row or "key: value" line ("| Package manager | pnpm |", "Test runner: vitest");
+    - or it ends a sentence of at most five words ("Run tests with jest", "pnpm only").
+    Never as the first word of a command (`pnpm db:push`, "prisma db push", "prettier --write"), in a path or file
+    name (prisma/schema.prisma, .prettierrc), or inside backticks with other words."""
+    import tidy  # tidy imports store
+    if tidy.is_row(text):
+        text = tidy.row_body(text)
+    sentences = _sentences(text)
+    all_words = [t.word for sentence in sentences for t in sentence]
+    value = _lone_value(text)
     out = {}
     for index, (group, needs) in enumerate(ALTERNATIVES):
-        if needs and not any(w.startswith(needs) for w in words):
+        if needs and not any(w.startswith(needs) for w in all_words):
             continue
         chosen, rejected = set(), set()
-        for i, word in enumerate(words):
-            if word in group:
-                (rejected if _NEGATORS & set(words[max(0, i - 3):i]) else chosen).add(word)
+        if value in group:
+            chosen.add(value)
+        for sentence in sentences:
+            words = [t.word for t in sentence]
+            named = [i for i, w in enumerate(words) if w in group and not _heads_command(sentence, i)]
+            several = len({words[i] for i in named}) > 1
+            for i in named:
+                if _NEGATORS & set(words[max(0, i - 3):i]):
+                    rejected.add(words[i])
+                elif _chooses(words, i):
+                    chosen.add(words[i])
+                elif several or (len(words) <= 5 and words[i + 1:] in ([], ["only"])):
+                    # Named, not chosen by a verb: a negation earlier in the phrase rejects it ("Never install
+                    # packages with npm", "Use pnpm instead of npm or yarn").
+                    negated = _NEGATORS & set(words[_phrase_start(sentence, i):i])
+                    (rejected if negated else chosen).add(words[i])
         if chosen or rejected:
             out[index] = (chosen - rejected, rejected)
     return out
+
+
+def text_commands(text):
+    """The commands a text names: each backticked span of two or more words ("pnpm db:push" from "Never run
+    `pnpm db:push`"), and a tool of ALTERNATIVES that heads a command outside backticks ("pnpm test")."""
+    members = set().union(*(group for group, _ in ALTERNATIVES))
+    out = set()
+    for sentence in _sentences(text):
+        for i, token in enumerate(sentence):
+            if token.word == _CODE and len(token.raw.split()) > 1 and re.match(r"^[\w.-]+\s", token.raw):
+                out.add(token.raw)
+            elif token.word in members and _heads_command(sentence, i):
+                out.add(token.raw + " " + sentence[i + 1].raw)
+    return out
+
+
+def _command_key(command):
+    """(program, subcommand) of a command, its options and a "run" left out: "pnpm run test" and "pnpm test
+    --watch" are ("pnpm", "test"), "git push -f" ("git", "push")."""
+    words = command.split()
+    rest = [w for w in words[1:] if not w.startswith("-")]
+    if len(rest) > 1 and rest[0] == "run":
+        rest = rest[1:]
+    return words[0], (rest[0] if rest else "")
+
+
+def _different_commands(text_a, text_b):
+    """True when both texts name commands of one program and none of them has the other's subcommand: "never
+    run pnpm db:push" / "always run pnpm check:links" are two subjects; "`git push --force`" / "`git push -f`"
+    are not told apart here."""
+    keys_a = {_command_key(c) for c in text_commands(text_a)}
+    keys_b = {_command_key(c) for c in text_commands(text_b)}
+    common = {p for p, _ in keys_a} & {p for p, _ in keys_b}
+    if not common:
+        return False
+    return not any(pa == pb and (sa == sb or not sa or not sb) for pa, sa in keys_a for pb, sb in keys_b
+                   if pa in common)
 
 
 def choice_relation(text_a, text_b, choices_of=None):
@@ -1085,6 +1253,8 @@ def same_subject_score(a, b):
         return 0.0  # rules about different commands
     if bool(commands_a) != bool(commands_b) and "failure" in (a.get("kind"), b.get("kind")):
         return 0.0  # what a command taught (`pnpm test`, not `npm test`) stands beside the person's decision
+    if not related and _different_commands(a["what"], b["what"]):
+        return 0.0  # "never run `pnpm db:push`" / "always run `pnpm check:links`": two commands of one program
     if not commands_a and not commands_b and (not (paths_a or paths_b) or paths_a & paths_b) \
             and choice_relation(a["what"], b["what"]):
         return 0.9  # "use yarn" / "use pnpm": the same choice made again (a failure about a command stays apart)

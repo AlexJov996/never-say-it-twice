@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import scopes  # noqa: E402
 import store  # noqa: E402
+import tidy  # noqa: E402
 from scrub import scrub  # noqa: E402
 from tests.secrets import CHECK_PATTERNS, SECRETS  # noqa: E402
 
@@ -390,6 +391,111 @@ class ImpliedTasksTest(unittest.TestCase):
         self.assertEqual(store.fill_implied_tasks(self.root), [])
         with open(os.path.join(store.memory_dir(self.root), "log.md"), encoding="utf-8") as f:
             self.assertEqual(f.read().count("updated %s" % rec["id"]), 1)
+
+
+def group_of(word):
+    """The index in store.ALTERNATIVES of the group that holds word."""
+    return next(i for i, (group, _) in enumerate(store.ALTERNATIVES) if word in group)
+
+
+class ChoiceWordsTest(unittest.TestCase):
+    """A member of a group of alternatives is a choice only when the sentence is about choosing it, not when it
+    heads a command, names a file, or sits in backticks with other words."""
+
+    def test_a_sentence_about_choosing_reads_the_choice(self):
+        pm, runner, orm = group_of("pnpm"), group_of("vitest"), group_of("drizzle")
+        cases = (
+            ("Use pnpm, not npm.", {pm: ({"pnpm"}, {"npm"})}),
+            ("| Package manager | pnpm |", {pm: ({"pnpm"}, set())}),
+            ("Package manager: pnpm", {pm: ({"pnpm"}, set())}),
+            ("We use pnpm here.", {pm: ({"pnpm"}, set())}),
+            ("Prefer vitest over jest", {runner: ({"vitest"}, {"jest"})}),
+            ("Switch to drizzle", {orm: ({"drizzle"}, set())}),
+            ("pnpm only.", {pm: ({"pnpm"}, set())}),
+            ("Test runner: vitest", {runner: ({"vitest"}, set())}),
+        )
+        for text, want in cases:
+            with self.subTest(text):
+                self.assertEqual(store.choices(text), want)
+
+    def test_a_command_a_path_or_a_quoted_phrase_is_no_choice(self):
+        for text in ("Never run `pnpm db:push` here.",
+                     "Keep the Prisma schema in `prisma/schema.prisma`.",
+                     "`pnpm test` runs Vitest (`tests/**`).",
+                     "1. `pnpm exec tsc --noEmit` passes",
+                     "Run `docker compose up` for the db",
+                     "Edit `vitest.config.ts` for coverage",
+                     "See docker-compose.yml",
+                     "The `.prettierrc` holds the style",
+                     "Run prettier --write on src"):
+            with self.subTest(text):
+                self.assertEqual(store.choices(text), {})
+
+    def test_choice_relation(self):
+        self.assertIsNone(store.choice_relation("Never run `pnpm db:push` here.",
+                                                "Always run `pnpm check:links` before pushing.", tidy.choices))
+        self.assertEqual(store.choice_relation("Never use npm, use pnpm", "We use pnpm now"), "same")
+        self.assertEqual(store.choice_relation("Never use npm", "use npm for installs"), "conflict")
+
+    def test_a_table_value_may_have_more_cells_or_a_version(self):
+        pm, runner, db = group_of("pnpm"), group_of("vitest"), group_of("postgres")
+        for text, want in (("| Package manager | pnpm | v9 |", {pm: ({"pnpm"}, set())}),
+                           ("| Tests | vitest | unit + integration |", {runner: ({"vitest"}, set())}),
+                           ("| Database | PostgreSQL 16 |", {db: ({"postgres"}, set())}),
+                           ("- Package manager: pnpm (v9)", {pm: ({"pnpm"}, set())})):
+            with self.subTest(text):
+                self.assertEqual(store.choices(text), want)
+
+    def test_a_negation_earlier_in_the_phrase_rejects_a_tool_it_names(self):
+        pm = group_of("pnpm")
+        self.assertEqual(store.choices("Never install packages with npm"), {pm: (set(), {"npm"})})
+        self.assertEqual(store.choices("Use pnpm instead of npm or yarn"), {pm: ({"pnpm"}, {"npm", "yarn"})})
+
+    def test_each_line_is_its_own_sentence(self):
+        self.assertEqual(store.choices("Use pnpm\nRun tests with jest"),
+                         {group_of("pnpm"): ({"pnpm"}, set()), group_of("jest"): ({"jest"}, set())})
+
+
+class CommandsAreNotChoicesTest(StoreCase):
+    def test_rules_about_different_commands_of_one_program_are_different_subjects(self):
+        db_push = rule("Never run `pnpm db:push` here.")
+        for other in (rule("Always run `pnpm check:links` before pushing."),
+                      rule("Run `pnpm test` before every commit."),
+                      rule("Use pnpm, never npm.")):
+            with self.subTest(other["what"]):
+                self.assertEqual(store.same_subject_score(db_push, other), 0.0)
+                self.assertEqual(store.same_subject_score(other, db_push), 0.0)
+        cases = ((rule("Never use `prisma db push` on production."),
+                  rule("Keep the Prisma schema in `prisma/schema.prisma`.")),
+                 (rule("Never run pnpm db:push"), rule("Never run pnpm test --watch")))
+        for a, b in cases:
+            with self.subTest(a=a["what"], b=b["what"]):
+                self.assertEqual(store.same_subject_score(a, b), 0.0)
+                self.assertEqual(store.same_subject_score(b, a), 0.0)
+
+    def test_one_command_written_two_ways_is_still_one_subject(self):
+        for a, b in (("Run `pnpm test` before committing", "Before committing, always run `pnpm run test`"),
+                     ("Use `pnpm add -D` for dev dependencies", "Install dev dependencies with `pnpm add --save-dev`"),
+                     ("Never run `git push --force`", "Don't `git push -f` to main")):
+            with self.subTest(a=a, b=b):
+                self.assertGreater(store.same_subject_score(rule(a), rule(b)), 0)
+
+    def test_a_swapped_choice_and_a_swapped_word_are_unchanged(self):
+        self.assertEqual(store.same_subject_score(rule("Use yarn", kind="decision"),
+                                                  rule("Use pnpm now", kind="decision")), 0.9)
+        self.assertEqual(store.same_subject_score(rule("never edit migrations"), rule("never edit vendor")), 0.0)
+
+    def test_a_rule_about_another_command_supersedes_nothing(self):
+        first, _ = store.add_record(self.root, rule("Never run `pnpm db:push` here.", who="person"))
+        second, replaced = store.add_record(self.root, rule("Always run `pnpm check:links` before pushing.",
+                                                            who="person"))
+        self.assertIsNone(replaced)
+        active = {r["id"] for r in store.load_records(self.root, status="active")}
+        self.assertEqual(active, {first["id"], second["id"]})
+        index = self.read("index.md")
+        self.assertIn(first["id"], index)
+        self.assertIn(second["id"], index)
+
 
 class FindRootTest(unittest.TestCase):
     """The folder Claude was started in is the project when it plainly is one; only a bare subfolder walks up."""

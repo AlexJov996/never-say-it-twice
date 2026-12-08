@@ -229,19 +229,41 @@ def _norm(text):
     return " ".join(re.findall(r"[a-z0-9_]+", body_of(text).lower()))
 
 
+# "or" / "and" in English, Serbian (Latin, Cyrillic), German, Spanish and French.
+_JOINERS = frozenset("or and nor ili i или и oder und o y u e ou et".split())
+
+
 def choices(text):
-    """store.choices, with every member of a group in the forbidden part of a never-statement rejected
-    (enforce._forbidden_part): "Don't use npm or yarn, use pnpm" rejects yarn too, and chooses pnpm."""
+    """store.choices, with the members of a group that make up the forbidden part of a never-statement rejected
+    (enforce._forbidden_part): "Don't use npm or yarn, use pnpm" rejects yarn too, and chooses pnpm; "Nie npm
+    verwenden" rejects npm. Only when the forbidden part is those members alone, joined by or / and: a command
+    ("Never run `pnpm db:push`") or a path rejects nothing."""
     import enforce  # enforce imports tidy
     out = store.choices(text)
     forbidden = enforce._forbidden_part({"what": text, "applies": {"paths": [], "tasks": [], "tools": []}})
     if not forbidden:
         return out
-    for index, (chosen, rejected) in store.choices(forbidden[1]).items():
-        if index in out:
-            named = chosen | rejected
-            out[index] = (out[index][0] - named, out[index][1] | named)
+    part = forbidden[1].strip()
+    part = part[enforce._LEAD_VERB.match(part).end():]
+    trailing = enforce._TRAILING_VERB.search(part)
+    if trailing:
+        part = part[:trailing.start()]
+    tokens = [t for sentence in store._sentences(part) for t in sentence]
+    for index, (group, _) in enumerate(store.ALTERNATIVES):
+        # The members the forbidden part starts with, joined by or / and ("npm or yarn in this repo"), and not
+        # the head of a command ("pnpm db:push", "pnpm test").
+        named, last = set(), None
+        for i, token in enumerate(tokens):
+            if token.word in group:
+                named.add(token.word)
+                last = i
+            elif token.word not in _JOINERS:
+                break
+        if named and not store._heads_command(tokens, last):
+            chosen, rejected = out.get(index, (set(), set()))
+            out[index] = (chosen - named, rejected | named)
     return out
+
 
 
 def _picks(found):
@@ -266,9 +288,11 @@ def relation(a, b):
     if not smaller:
         return None
     ratio = len(shared) / float(smaller)
-    if choice == "same" and ratio >= 0.5 or len(shared) >= 2 and ratio >= 0.75:
+    covers_larger = len(shared) / float(max(len(words_a), len(words_b))) >= 0.4
+    if choice == "same" and ratio >= 0.5 or len(shared) >= 2 and ratio >= 0.75 and covers_larger:
         # do / don't on the same thing; "don't snapshot components" and "snapshots are fine for API payloads"
-        # share too little to clash
+        # share too little to clash. A short line that names a few things a long paragraph also names says less
+        # than the paragraph: it repeats it only when the shared words are a fair part of both.
         if choice == "same" and (_picks(choices(a)) or _picks(choices(b))):
             return "duplicate"
         return "contradiction" if polarity(a) != polarity(b) else "duplicate"

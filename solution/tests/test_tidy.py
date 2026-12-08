@@ -131,6 +131,96 @@ class RelationTest(unittest.TestCase):
                          "* Force-push to feature branches is fine.")
 
 
+class ForbiddenToolsTest(unittest.TestCase):
+    """A never-statement rejects the tools it forbids when it starts with them, whatever follows."""
+
+    def test_the_tools_a_never_statement_starts_with_are_rejected(self):
+        cases = ((("Never use npm or yarn in this repo, use pnpm", "We use yarn"), "contradiction"),
+                 (("Don't use npm or yarn here.", "Use yarn"), "contradiction"),
+                 (("Never use npm or yarn for installs", "Package manager: yarn"), "contradiction"),
+                 (("Never install packages with npm", "Use pnpm"), None),
+                 (("Never run tests with jest", "Use vitest"), None),
+                 (("Don't install dependencies with yarn", "Package manager: pnpm"), None))
+        for (a, b), want in cases:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(tidy.relation(a, b), want)
+                self.assertEqual(tidy.relation(b, a), want)
+
+    def test_foreign_joiners(self):
+        pm = next(i for i, (group, _) in enumerate(store.ALTERNATIVES) if "npm" in group)
+        self.assertEqual(tidy.choices("Nie npm oder yarn verwenden"), {pm: (set(), {"npm", "yarn"})})
+
+
+class CommandsAreNotChoicesRelationTest(unittest.TestCase):
+    """A line that only runs a command of a tool, or names it in a table, says nothing about choosing the tool."""
+
+    NEVER_DB_PUSH = ("Never run pnpm db:push in this project; the shared database only changes through "
+                     "migrations")
+
+    # A project paragraph as CLAUDE.md files hold them: many topics, one of them running `pnpm check:links`.
+    PARAGRAPH = (
+        "This repository is the public atlas of noble houses, built with Next.js and deployed as a static site. "
+        "Data loading starts in `lib/data/houses.ts`, which reads the source spreadsheets, hands every row to the "
+        "parser in `lib/parser`, and turns names into stable slugs so that routes never change when a spelling is "
+        "corrected. The family tree page uses a canvas engine in `components/tree/engine.ts`; the layout pass in "
+        "`lib/tree/layout.ts` positions generations, spouses and siblings, and the renderer only paints what the "
+        "viewport shows. Routes live under `app/`, one folder per house, with a generated sitemap and redirects "
+        "for retired slugs. Translations are handled by our i18n module: every visible string sits in "
+        "`messages/en.json` and `messages/de.json`, and the build fails when a key is missing in either locale. "
+        "Heraldry images are optimised at build time and served from the CDN with long cache headers. Search "
+        "uses a prebuilt index that is regenerated whenever the dataset changes, and the timeline view groups "
+        "events by century with filters for wars, marriages and coronations. Accessibility matters: every "
+        "interactive control needs a keyboard path and a visible focus ring, and colour is never the only cue. "
+        "Before pushing a branch, run `pnpm check:links` to catch broken internal links between house pages, then "
+        "make sure the preview deployment renders the tree without console warnings. Analytics are privacy "
+        "friendly and collect no cookies. Content editors work in the spreadsheets, never in generated JSON, and "
+        "the nightly job opens a pull request with their changes for review by a maintainer. Dark mode follows "
+        "the system setting, print styles hide the navigation, and the map overlay draws borders per decade. "
+        "Fonts are self-hosted, and the footer credits every archive we quote."
+    )
+
+    def test_a_command_or_a_table_row_does_not_contradict_a_never_rule_about_another_command(self):
+        for line in ("1. `pnpm exec tsc --noEmit` passes (no TS errors), and",
+                     "| Package manager | pnpm |",
+                     "`pnpm test` runs Vitest (`tests/**`)."):
+            with self.subTest(line):
+                self.assertIsNone(tidy.relation(line, self.NEVER_DB_PUSH))
+                self.assertIsNone(tidy.relation(self.NEVER_DB_PUSH, line))
+
+    def test_a_short_line_is_no_duplicate_of_a_long_paragraph_that_mentions_it(self):
+        self.assertGreaterEqual(len(self.PARAGRAPH), 1700)
+        line = "Always run `pnpm check:links` before pushing."
+        self.assertIsNone(tidy.relation(self.PARAGRAPH, line))
+        self.assertIsNone(tidy.relation(line, self.PARAGRAPH))
+
+    def test_a_table_row_is_no_duplicate_of_a_longer_line_on_the_same_code(self):
+        row = "| Family tree | Canvas 2D engine (`components/tree/engine.ts`), one layout pass |"
+        line = ("`lib/data/houses.ts` loads every house with its people (slugs from `lib/parser`), the canvas engine "
+                "in `components/tree/engine.ts` draws it in one layout pass, and `lib/tree/layout.ts` positions the "
+                "nodes")
+        self.assertIsNone(tidy.relation(row, line))
+        self.assertIsNone(tidy.relation(line, row))
+
+    def test_duplicates_still_found(self):
+        self.assertEqual(tidy.relation("Use pnpm.", "Use pnpm for installs and scripts."), "duplicate")
+        self.assertEqual(tidy.relation("- Never commit directly to main.", "never commit directly to main"),
+                         "duplicate")
+        self.assertEqual(tidy.relation(self.NEVER_DB_PUSH, self.NEVER_DB_PUSH), "duplicate")
+
+    def test_force_push_pair_is_pinned(self):
+        # Pinned to what the code returned before the choice-words fix (None): it must not drift.
+        self.assertIsNone(tidy.relation("Never force-push to main",
+                                        "Force-pushing to main is fine on feature branches"))
+
+    def test_choices_of_a_never_rule_about_a_command(self):
+        self.assertEqual(tidy.choices("Never run `pnpm db:push` here."), {})
+
+    def test_choices_reject_the_members_a_never_rule_forbids(self):
+        pm = next(i for i, (group, _) in enumerate(store.ALTERNATIVES) if "pnpm" in group)
+        self.assertEqual(tidy.choices("Never use npm or yarn"), {pm: (set(), {"npm", "yarn"})})
+        self.assertEqual(tidy.choices("Nie npm verwenden"), {pm: (set(), {"npm"})})
+
+
 class ForeignPolarityTest(unittest.TestCase):
     NEVER_RULES = ("Nikad ne pokreći git stash", "Никад не покрећи git stash", "Nemoj koristiti npm",
                    "Nie git stash ausführen", "Niemals git push --force", "Nunca ejecutes git stash", "No uses npm",

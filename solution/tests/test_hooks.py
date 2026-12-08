@@ -854,6 +854,75 @@ class RememberCommandTest(HookCase):
                 self.assertNotIn(secret, read(os.path.join(folder, name)))
 
 
+CHOICE_CLAUDE_MD = """# Atlas docs site
+
+## Stack
+
+| Tool | Choice |
+| --- | --- |
+| Package manager | pnpm |
+| Framework | Astro |
+
+## Tests
+
+`pnpm test` runs Vitest (`tests/**`).
+
+A change is done when:
+
+1. `pnpm exec tsc --noEmit` passes (no TS errors), and
+2. the preview build renders every page.
+
+## How the site fits together
+
+Content lives in `content/` as markdown with front matter; the data loading layer in `src/data/` reads it at build \
+time, hands each file to the parser, which turns headings into anchors and fenced blocks into highlighted snippets, \
+and derives slugs from the file path so that routes stay stable when a title changes. The canvas engine in \
+`src/canvas/` draws the interactive diagrams: it measures every node, runs the layout pass, caches the result per \
+page, and redraws only the regions that changed when a reader drags a node or zooms. Navigation, the sidebar and \
+breadcrumbs are generated from the same route table, so a renamed folder moves its pages, its redirects and its \
+search entries together. Images are resized at build time and served with explicit width and height to avoid layout \
+shift. Search uses a prebuilt index split by section; the index is rebuilt whenever content changes. Internal links \
+are checked as part of the release routine: before pushing a branch that touches content, run `pnpm check:links` and \
+fix every broken anchor it reports, because the deploy preview does not fail on dead links and readers find them \
+first. Styling uses plain CSS modules with design tokens in `src/styles/tokens.css`; components never hardcode \
+colours or spacing. Analytics are opt-in and load only after consent, and the cookie banner stores the choice in \
+local storage rather than a cookie.
+"""
+
+
+class CommandIsNotAChoiceTest(HookCase):
+    """A tool name inside a command (`pnpm db:push`) is the command, not a choice of that tool: two rules about two
+    pnpm commands are both kept, and neither contradicts nor duplicates CLAUDE.md lines that merely mention pnpm."""
+
+    def remember(self, text):
+        proc = run_hook("remember.py", None, self.root,
+                        stdin=json.dumps({"kind": "rule", "what": text, "source": {"who": "person"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_two_rules_about_two_pnpm_commands_both_stay_and_both_show(self):
+        with open(os.path.join(self.root, "CLAUDE.md"), "w", encoding="utf-8") as f:
+            f.write(CHOICE_CLAUDE_MD)
+        self.assertGreater(len(CHOICE_CLAUDE_MD.split("## How the site fits together")[1]), 1000)
+        never, always = "Never run `pnpm db:push` here.", "Always run `pnpm check:links` before pushing."
+        self.remember(never)
+        second = self.remember(always)
+        self.assertNotIn("replaces", second)
+        active = {r["what"]: r for r in store.load_records(self.root, status="active")}
+        self.assertIn(never, active)
+        self.assertIn(always, active)
+        index = read(os.path.join(store.memory_dir(self.root), "index.md"))
+        for what in (never, always):
+            self.assertIn(active[what]["id"], index)
+        out = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("Project-wide records", out)
+        after = out.split("Project-wide records", 1)[1]
+        self.assertIn(never, after)
+        self.assertIn(always, after)
+        self.assertNotIn("contradicts record", out)
+        self.assertNotIn("already in CLAUDE.md", out)
+
+
 class RecallTest(HookCase):
     def test_finds_by_words_and_lists_all_without(self):
         self.add("Use pnpm, not npm", why="npm's lockfile breaks CI")
