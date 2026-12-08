@@ -57,17 +57,20 @@ up"), is part of a path or file name (`prisma/schema.prisma`, `vitest.config.ts`
 words is no choice. A never-rule rejects the tools it forbids ("Never use npm or yarn in this repo", "Never install
 packages with npm"), never the program of a command it forbids, so "Never run `pnpm db:push`" does not reject pnpm.
 Two records about different commands of one program are different subjects, whatever words they share: "Never run
-`pnpm db:push`" and "Always run `pnpm check:links` before pushing" both stay. Numbers, in digits or words ("two"),
-say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates, contradictions
-and overlong lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule is replaced, not
-appended next to the one it contradicts. A line repeats another only when the words they share are most of the
-shorter line and a fair part of the longer one: a short table row does not repeat a long paragraph that names the
-same things, and a record is not left out of the session start as "already in CLAUDE.md" because such a paragraph
-shares a few of its words. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use bun", is
-proposed as "| Package manager | bun |" (a row is only ever replaced by a row), and an appended row that contradicts
-it is refused. Rows of one table are compared only when their first cell is the same. An overlong line is split only
-at real sentence ends, never after initials or abbreviations ("Krsta G.", "e.g."), and every part keeps the line's
-list marker and its **bold** and `code`. `CLAUDE.md` is never changed without you.
+`pnpm db:push`" and "Always run `pnpm check:links` before pushing" both stay. A never-rule is about the command it
+forbids, with the words after it (see Block repeat breaches): "Never run `git push` to main" (`git push main`) and
+"Never force-push to main" (`git push --force main`) both stay, and a force-push to main breaks both; "Never git push
+--force to main" says the second again and replaces it, and so does `-f` for `--force`. Numbers, in digits or words
+("two"), say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates,
+contradictions and overlong lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule
+is replaced, not appended next to the one it contradicts. A line repeats another only when the words they share are
+most of the shorter line and a fair part of the longer one: a short table row does not repeat a long paragraph that
+names the same things, and a record is not left out of the session start as "already in CLAUDE.md" because such a
+paragraph shares a few of its words. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use
+bun", is proposed as "| Package manager | bun |" (a row is only ever replaced by a row), and an appended row that
+contradicts it is refused. Rows of one table are compared only when their first cell is the same. An overlong line is
+split only at real sentence ends, never after initials or abbreviations ("Krsta G.", "e.g."), and every part keeps
+the line's list marker and its **bold** and `code`. `CLAUDE.md` is never changed without you.
 
 ## Block repeat breaches
 

@@ -1236,9 +1236,18 @@ def choice_relation(text_a, text_b, choices_of=None):
 
 
 def subject(rec):
+    """(paths, tools, topic words) of a record. A never-rule saved without applies is about the commands its what
+    names (enforce.named_commands), as if they were its Bash patterns: "Never run `git push` to main" is
+    ("bash", "git push main") and "Never force-push to main" ("bash", "git push --force main"), two rules that
+    hold side by side, while "Never git push --force to main" says the second again. -f is spelled --force, as
+    enforce matches it, so "Don't `git push -f` to main" is about the command "Never run `git push --force`" is."""
     applies = rec["applies"]
-    return ({normalise_path(p) for p in applies["paths"] if p.strip()},
-            {normalise_tool(t) for t in applies["tools"] if t.strip()},
+    tools = {normalise_tool(t) for t in applies["tools"] if t.strip()}
+    if not tools and not applies["paths"] and rec.get("kind") != "failure":
+        import enforce  # enforce imports store: imported here, when it is needed
+        tools = {("bash", re.sub(r"(?<!\S)-f(?!\S)", "--force", normalise_tool(":" + c)[1]))
+                 for c in enforce.named_commands(rec)}
+    return ({normalise_path(p) for p in applies["paths"] if p.strip()}, tools,
             topic_words(rec["what"] + " " + " ".join(applies["tasks"])))
 
 

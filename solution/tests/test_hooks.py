@@ -1240,3 +1240,87 @@ class ConditionalRuleHookTest(WrittenCase):
         out = self.start()
         self.assertNotIn("Now enforced", out)
         self.assertIn("is not enforced by the plugin", out)
+
+
+class MergedPromptsTest(HookCase):
+    """The three changes together: a tool named in a command is no choice of it (store.choices, same_subject_score),
+    every spelling of a forbidden command (scopes.spellings, enforce.condition), and a rule about code nor a secret
+    costs the record or a Read (enforce.is_code_rule, scrub)."""
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def remember(self, kind, what):
+        proc = run_hook("remember.py", None, self.root,
+                        stdin=json.dumps({"kind": kind, "what": what, "source": {"who": "person"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def start(self):
+        return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def call(self, script, event, tool, tool_input):
+        out = self.hook(script, {"hook_event_name": event, "tool_name": tool, "tool_input": tool_input,
+                                 "tool_response": {}})
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+
+    def active(self):
+        return {r["what"]: r for r in store.load_records(self.root, status="active")}
+
+    def test_a_code_rule_and_a_package_script_rule_side_by_side(self):
+        self.write("CLAUDE.md", "# Project\n\n%s\n" % CODE_LINE)
+        self.write("package.json", json.dumps({"scripts": {"db:push": "prisma db push"}}))
+        page = self.write("wiki/x.md", "# x\n")
+        rule = "Never run `pnpm db:push` here."
+        saved = self.remember("rule", rule)
+        for spelling in ("`pnpm db:push`", "`pnpm run db:push`", "`prisma db push`", "`npx prisma db push`"):
+            self.assertIn(spelling, saved)
+        out = self.start()
+        self.assertEqual(out.count(rule), 1)
+        self.assertNotIn("contradicts record", out)
+        self.assertIn("Imported as a reminder", out)
+        for _ in range(2):
+            self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Read", {"file_path": page}), {})
+            self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Read", {"file_path": page})
+                                .get("permissionDecision"), "deny")
+        npx = {"command": "npx prisma db push"}
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Bash", npx)["additionalContext"])
+        breaches = {r["what"]: r["breaches"] for r in store.load_records(self.root)}
+        self.assertEqual(breaches, {rule: 1, CODE_LINE[2:].rstrip("."): 0})
+
+    def test_a_push_rule_and_a_force_push_rule_are_two_subjects(self):
+        push, force = "Never run `git push` to main", "Never force-push to main"
+        self.remember("rule", push)
+        self.assertNotIn("replaces", self.remember("rule", force))
+        self.assertEqual(set(self.active()), {push, force})
+        out = self.call("post_tool_use.py", "PostToolUse", "Bash", {"command": "git push --force origin HEAD:main"})
+        self.assertIn("broke", out["additionalContext"])
+        self.assertEqual({w: r["breaches"] for w, r in self.active().items()}, {push: 1, force: 1})
+        restated = self.remember("rule", "Never git push --force to main")
+        self.assertIn("replaces", restated)
+        self.assertEqual(set(self.active()), {push, "Never git push --force to main"})
+
+    def test_a_scrubbed_decision_stays_and_a_pnpm_decision_does_not_replace_it(self):
+        self.remember("decision", "From now on the host comes from NEXT_PUBLIC_SITE=villagesite2026production")
+        self.assertNotIn("replaces", self.remember("decision", "Use pnpm, not npm"))
+        self.assertEqual(set(self.active()), {"From now on the host comes from NEXT_PUBLIC_SITE=[removed]",
+                                              "Use pnpm, not npm"})
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn("villagesite2026production", read(os.path.join(folder, name)))
+
+    def test_a_conditional_rule_is_reminded_and_still_listed(self):
+        rule = "Never push to main without asking me"
+        self.assertIn("not enforced automatically", self.remember("rule", rule))
+        push = {"command": "git push origin main"}
+        self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Bash", push), {})
+        self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", push).get("permissionDecision"),
+                            "deny")
+        out = self.start()
+        self.assertIn(rule, out.split("Project-wide records", 1)[1])
+        self.assertNotIn("already in CLAUDE.md", out)
+        self.assertEqual(self.active()[rule]["breaches"], 0)
