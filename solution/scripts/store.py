@@ -434,9 +434,40 @@ def render_record(rec):
     return "\n".join(lines)
 
 
+_TASK_FILLER = {"run", "exec", "run-script", "x", "--"}
+MAX_IMPLIED_TASKS = 6
+
+
+def implied_tasks(rec):
+    """Task words for a failure record scoped only to Bash commands: the subcommand and argument words of its
+    patterns ("Bash:git log main*" gives log and main), the words the plugin's own failure records carry. With
+    them the record comes back with a prompt that names them ("the last commits on the main branch"), before the
+    command is tried again, not only as the failing command runs. [] for any other record."""
+    a = rec.get("applies") or {}
+    if rec.get("kind") != "failure" or a.get("tasks") or a.get("paths"):
+        return []
+    words = []
+    for pattern in a.get("tools") or []:
+        name, sep, rest = pattern.partition(":")
+        if name.strip().lower() != "bash" or not sep:
+            continue
+        for word in rest.split()[1:]:
+            word = os.path.basename(word.rstrip("*").rstrip("/")).lower()
+            if (len(word) < 3 or word in _TASK_FILLER or word.startswith("-") or "=" in word or "." in word
+                    or any(c in word for c in "*?[]")):
+                continue
+            if word not in words:
+                words.append(word)
+    return words[:MAX_IMPLIED_TASKS]
+
+
 def write_record(root, rec):
-    """Scrub, check and write one record to records/<id>.md. Returns the record as written."""
+    """Scrub, check and write one record to records/<id>.md. Returns the record as written. A failure record
+    saved with command patterns but no task words gets them (implied_tasks)."""
     rec = _clean(rec)
+    tasks = implied_tasks(rec)
+    if tasks:
+        rec["applies"]["tasks"] = tasks
     validate(rec)
     _write_text(record_path(root, rec["id"]), render_record(rec))
     return rec

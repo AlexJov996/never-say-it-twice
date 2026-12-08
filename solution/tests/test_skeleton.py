@@ -16,7 +16,12 @@ class SkeletonTest(unittest.TestCase):
     def test_manifest_points_at_folders(self):
         manifest = load(".claude-plugin/plugin.json")
         self.assertEqual(manifest["name"], "never-say-it-twice")
-        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+        marketplace = os.path.join(os.path.dirname(ROOT), ".claude-plugin", "marketplace.json")
+        if os.path.exists(marketplace):  # the repository's marketplace lists the same version
+            with open(marketplace, encoding="utf-8") as f:
+                listed = [p for p in json.load(f)["plugins"] if p["name"] == manifest["name"]]
+            self.assertEqual([p.get("version") for p in listed], [manifest["version"]])
         for field in ("hooks", "commands", "skills", "agents"):
             if field in manifest:
                 self.assertTrue(os.path.exists(os.path.join(ROOT, manifest[field])), field)

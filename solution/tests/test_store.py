@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
+import scopes  # noqa: E402
 import store  # noqa: E402
 from scrub import scrub  # noqa: E402
 from tests.secrets import CHECK_PATTERNS, SECRETS  # noqa: E402
@@ -275,6 +276,34 @@ class NoSecretReachesDiskTest(StoreCase):
         rec, _ = store.add_record(self.root, rule(everything, why=everything, said=everything, who="person"))
         self.assertIsNotNone(store.get_record(self.root, rec["id"]))
         self.assert_clean()
+
+
+
+class ImpliedTasksTest(unittest.TestCase):
+    """A failure record Claude saves with only command patterns comes back with the prompt, before the command."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-tasks-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_a_failure_saved_with_only_tools_gets_task_words(self):
+        rec = store.new_record("failure", "There is no main branch here; use trunk", who="claude",
+                               tools=["Bash:git log main*", "Bash:git diff main*", "Bash:git log --oneline*"])
+        rec, _ = store.add_record(self.root, rec)
+        self.assertEqual(rec["applies"]["tasks"], ["log", "main", "diff"])
+        self.assertEqual(store.get_record(self.root, rec["id"])["applies"]["tasks"], ["log", "main", "diff"])
+        self.assertTrue(scopes.task_matches(rec, "Show me the last three commits on the main branch."))
+
+    def test_other_records_and_given_words_are_left_alone(self):
+        for rec in (store.new_record("rule", "Never run git stash", tools=["Bash:git stash*"]),
+                    store.new_record("failure", "Use pnpm test", tools=["Bash:npm test*"], tasks=["tests"]),
+                    store.new_record("failure", "Run psql via make", tools=["Bash:psql*"], paths=["db/**"]),
+                    store.new_record("failure", "Edit the source, not the build", tools=["Edit:dist/**"])):
+            with self.subTest(what=rec["what"]):
+                want = list(rec["applies"]["tasks"])
+                self.assertEqual(store.add_record(self.root, rec)[0]["applies"]["tasks"], want)
 
 
 if __name__ == "__main__":

@@ -10,8 +10,13 @@ when a written rule keeps being broken.
 **Remembers what was agreed, and why.** When you state a decision, rule or preference ("we use pnpm, not npm,
 because CI uses pnpm"), Claude saves it as a record before answering: what was decided, why, your exact words, and
 when. With no reason given, Claude saves it and asks you why. If Claude misses one, the end-of-turn hook finds it in
-the transcript and saves it. You can say it in any language; the end-of-turn hook knows the shapes in English,
-Serbian (Latin and Cyrillic), German, Spanish and French, and keeps the record in the words you used. The next session starts with every project-wide record in Claude's context.
+the transcript and saves it, with the reason when you gave one, also after a comma ("stop running pnpm build
+locally, it takes 10 minutes"). The next session starts with every project-wide record in Claude's context.
+
+You can say it in any language. Claude is told that a decision in another language is still a decision, and keeps
+your exact words. The end-of-turn hook knows the shapes in English, Serbian (Latin and Cyrillic), German, Spanish
+and French ("Od sada fajlove u wiki/families ne menjamo rukom, jer …"), with their reason words (jer, weil,
+porque, parce que), and keeps the record in the words you used.
 
 **Knows when a rule stops applying.** A record can carry an end condition: a date, a branch merged, a tag, a file
 that appears or disappears, text that a file contains or lacks. At each session start the plugin checks them,
@@ -27,23 +32,31 @@ matching files.
 
 **Learns from what went wrong.** When a command fails and a different form of it then works (`npm test` failed,
 `pnpm test` passed; `git log main` failed, `git log trunk` worked), the plugin saves a failure record: "Use
-`pnpm test`, not `npm test`", with the error as the reason. It comes back right before the failing command is tried
-again.
+`pnpm test`, not `npm test`", with the error as the reason. It comes back with a prompt that names the command's
+words ("the last commits on main") and right before the failing command is tried again. A failure record Claude
+saves itself, with only the command it is about, gets that command's words too.
 
 **Keeps the instructions clean.** There is only ever one active record per subject: a new decision supersedes the
 old one, also when it picks something different (yarn → pnpm, jest → vitest), and you are told in one line what
 replaced what. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates, contradictions and overlong
 lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule is replaced, not appended
-next to the one it contradicts. A table row counts like a line ("| Package manager | pnpm |" against "We use bun"),
-and is only ever replaced by a row. `CLAUDE.md` is never changed without you.
+next to the one it contradicts. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use
+bun", is proposed as "| Package manager | bun |" (a row is only ever replaced by a row), and an appended row that
+contradicts it is refused. Rows of one table are compared only when their first cell is the same. An overlong
+line is split only at real sentence ends, never after initials or abbreviations ("Krsta G.", "e.g."), and every
+part keeps the line's list marker and its **bold** and `code`. `CLAUDE.md` is never changed without you.
 
 **Stops a rule being broken again.** When a call goes through that a "never" or "don't" rule forbids (matched by
 code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
-logged with the session and what was run. Options are no way around a pattern: `git -C . stash list`,
-`git --no-pager stash` and `sudo -u root git stash` are all `git stash`. A rule saved without a pattern is matched on the command it names:
-"Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a project-wide rule.
-When a rule names no command the plugin can be sure of, `remember` says so. After two breaches the rule blocks: the next such call is denied, with
+logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
+
+A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
+names: "Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a
+project-wide rule. The pattern is never broader than what was said. When a rule names no command the plugin can
+be sure of, `remember` says so. Options are no way around a pattern: `git -C . stash list`,
+`git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all `git stash`, while
+`git log stash` is not.
 
 ## Install
 
@@ -124,9 +137,9 @@ While a turn is saving memory, a Read of `.env*`, `*.pem`, `credentials*` or `.n
 
 | Hook | Listens to | What it does |
 |---|---|---|
-| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` if missing. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed (at most ten lines). Gives Claude the index and every project-wide record. |
+| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` at the top of the repository if missing, and moves there a store an older version left in a subfolder. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed (at most ten lines). Gives Claude the index and every project-wide record. |
 | `UserPromptSubmit` | every prompt | Brings back records whose task words are in the prompt. Adds the standing instruction and a filled-in template for saving a record. When the prompt is about `CLAUDE.md`, tells Claude to ask tidy for a replace-not-append proposal first. Marks the turn as saving memory when the prompt asks for something to be remembered. |
-| `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved. Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Refuses a `CLAUDE.md` line that contradicts or repeats one that stays. Otherwise adds the scoped records that match the file or command as context. |
+| `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved. Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Refuses a `CLAUDE.md` line or table row that contradicts or repeats one that stays. Otherwise adds the scoped records that match the file or command as context. |
 | `PostToolUse` | same tools | Checks and indexes a record file Claude wrote. Keeps a failure seen in a command's output, or turns a pending failure into a failure record when a different form of the command works. Counts a breach when a finished call matches a never-rule, and switches the rule to block at two. |
 | `PostToolUseFailure` | `Bash` | Keeps the failed command and its first error lines (scrubbed) as a pending failure. A failed call is never a breach. |
 | `Stop` | end of every turn | Ends the turn's memory-saving mark. Saves any decision the person stated in this turn that Claude did not record. |
