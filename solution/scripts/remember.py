@@ -19,12 +19,14 @@ records are saved through this script instead.
 """
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conditions  # noqa: E402
 import enforce  # noqa: E402
+import hooklib  # noqa: E402
 import store  # noqa: E402
 
 
@@ -52,6 +54,8 @@ def complete(data):
         rec["source"]["when"] = store.now_utc()
     if not rec["source"]["session"]:
         rec["source"]["session"] = os.environ.get("CLAUDE_SESSION_ID", "")
+    if rec["source"]["who"] == "person" and not rec["source"]["by"]:
+        rec["source"]["by"] = hooklib.git_user_name(store.project_root())
     if rec["kind"] in store.KINDS and not store._ID_RE.match(rec["id"] or ""):
         rec["id"] = store.new_id(rec["kind"], rec["what"], rec["source"]["when"], rec["source"]["session"])
     rec["status"] = rec["status"] or "active"
@@ -78,6 +82,58 @@ def settle_until(rec, root):
             "that is not what was meant, save it again with the same id and a corrected until." % result.condition)
 
 
+# A why that names only a habit says nothing about what goes wrong without the rule.
+_HABIT_WORDS = frozenset("""
+    consistency consistent convention conventions conventional best practice practices cleaner clean standard
+    standards standardisation standardization style tidier tidy nicer neater
+""".split())
+_FILLER = frozenset("for the a an it its it's is of sake more just our to keep be".split())
+# A why that only says how the rule came up.
+_HOW_IT_CAME_UP = re.compile(
+    r"^(?:(?:because|since)\s+)?(?:(?:the\s+)?(?:user|person|client|team|boss|lead)|they|he|she|i|we|someone)\s+"
+    r"(?:asked|requested|said(?:\s+so)?|told\s+(?:me|us)|wanted|wants|mentioned|insisted)"
+    r"(?:\s+(?:for\s+it|for\s+this|for\s+that|it|this|that|so|to|me\s+to|us\s+to))?$"
+    r"|^(?:it|this|that)\s+(?:happened|came\s+up|occurred)\s+(?:twice|again|before|more\s+than\s+once|"
+    r"a\s+few\s+times|three\s+times|\d+\s+times)$"
+    r"|^(?:as\s+)?(?:requested|asked|instructed|told)$", re.I)
+REASON_KINDS = ("decision", "rule", "preference")
+
+
+def _stems(words):
+    """Words without an -ing, -ed or -s ending, so "edited" and "edit" are one word."""
+    out = set()
+    for word in words:
+        for ending in ("ing", "ed", "es", "s"):
+            if word.endswith(ending) and len(word) - len(ending) >= 3:
+                word = word[:-len(ending)]
+                break
+        out.add(word)
+    return out
+
+
+def reason_note(rec):
+    """One line asking for a better why, when the record's why says nothing about what goes wrong without it: empty,
+    a habit word only ("consistency"), the what said again, or only how the rule came up ("the user asked"). ""
+    for a good why, and for failures and facts, whose why is an error or not needed."""
+    if rec["kind"] not in REASON_KINDS:
+        return ""
+    why = " ".join(rec["why"].split()).strip(" .!")
+    words = [w for w in re.findall(r"[a-z']+", why.lower()) if w not in _FILLER]
+    why_topic, what_topic = _stems(store.topic_words(why)), _stems(store.topic_words(rec["what"]))
+    if not why:
+        weak = "it has no why yet"
+    elif words and all(w in _HABIT_WORDS for w in words):
+        weak = 'its why ("%s") only names a habit' % why
+    elif len(why_topic & what_topic) >= 3 and not why_topic - what_topic:
+        weak = 'its why ("%s") says the what again' % store._one_line(why, 60)
+    elif _HOW_IT_CAME_UP.match(why):
+        weak = 'its why ("%s") only says how the rule came up' % why
+    else:
+        return ""
+    return ("note: %s. Ask the person what goes wrong without this rule (what breaks, fails or costs time), then save "
+            "it again with the same id and that as the why." % weak)
+
+
 def main(argv):
     supersedes = None
     if len(argv) >= 2 and argv[0] == "--supersedes":
@@ -95,7 +151,7 @@ def main(argv):
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
         print(store.replaced_line(rec))
-    for line in (note, enforce.enforced_on(rec, root)):
+    for line in (note, enforce.enforced_on(rec, root), reason_note(rec)):
         if line:
             print("  " + line)
     return 0

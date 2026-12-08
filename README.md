@@ -9,7 +9,8 @@ when a written rule keeps being broken.
 
 **Remembers what was agreed, and why.** When you state a decision, rule or preference ("we use pnpm, not npm,
 because CI uses pnpm"), Claude saves it as a record before answering: what was decided, why, your exact words, and
-when. With no reason given, Claude saves it and asks you why. If Claude misses one, the end-of-turn hook finds it in
+when. With no reason given, or one that only names a habit ("consistency"), says the rule again or says how it came
+up ("the user asked"), Claude saves it and asks you what goes wrong without it. If Claude misses one, the end-of-turn hook finds it in
 the transcript and saves it, with the reason when you gave one, also after a comma ("stop running pnpm build
 locally, it takes 10 minutes"). The next session starts with every project-wide record in Claude's context.
 
@@ -34,7 +35,8 @@ matching files.
 `pnpm test` passed; `git log main` failed, `git log trunk` worked), the plugin saves a failure record: "Use
 `pnpm test`, not `npm test`", with the error as the reason. It comes back with a prompt that names the command's
 words ("the last commits on main") and right before the failing command is tried again. A failure record Claude
-saves itself, with only the command it is about, gets that command's words too.
+saves itself, with only the command it is about, gets that command's words too. A command that ends by printing its
+own non-zero exit code (`./build.sh; echo "EXIT: $?"`) counts as failed.
 
 **Keeps the instructions clean.** There is only ever one active record per subject: a new decision supersedes the
 old one, also when it picks something different (yarn → pnpm, jest → vitest), and you are told in one line what
@@ -118,7 +120,7 @@ Everything is written inside the project you use it in, never inside the plugin:
 
 ```
 <project>/.claude/memory/
-  index.md          one line per active record: id · kind · where it applies · what (rebuilt by the plugin)
+  index.md          one line per active record: id · kind · where it applies · what · who said it (rebuilt)
   records/<id>.md   one record per file: frontmatter, then a short readable note
   log.md            append-only history: added, retired, superseded, stale, breach, blocked, unblocked
 <project>/.claude/rules/<id>.md   a native Claude Code rule for each active record scoped to paths
@@ -133,13 +135,14 @@ version left in a subfolder is moved to the top at the next session start, its p
 (`src/**` becomes `web/src/**`); both logs say so.
 
 A record holds `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`, `source` (who:
-person | claude | tool-output, never a name; when; session; the exact words said), `applies` (paths, tasks,
+person | claude | tool-output; by: the names the words attribute it to, "Priya decided" or "per Mira", else the
+project's `git config user.name`, empty without one; when; session; the exact words said), `applies` (paths, tasks,
 tools; empty means everywhere), `until` (an end condition, or `never`), `status` (active | retired | superseded |
 stale), `superseded_by`, `breaches` and `enforce` (remind | block). A retired or superseded record keeps its file,
 so the history stays readable. Its `.claude/rules` file is removed. The plugin only touches rule files that carry
 its marker line.
 
-Per-session files (`.delivered/`, `.pending/`, `.capture/`, `.seen`, `.tidy`, `.lock`) sit in `.claude/memory/` and
+Per-session files (`.delivered/`, `.pending/`, `.capture/`, `.prompts/`, `.seen`, `.tidy`, `.lock`) sit in `.claude/memory/` and
 are kept out of git by the store's own `.gitignore`.
 
 **`CLAUDE.md` changes are only ever proposed.** The plugin never writes to `CLAUDE.md`. It proposes edits as exact

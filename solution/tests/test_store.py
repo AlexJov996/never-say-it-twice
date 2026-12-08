@@ -79,7 +79,7 @@ class RecordTest(StoreCase):
         text = self.read("records", rec["id"] + ".md")
         front = text.split("---")[1]
         keys = re.findall(r"^\s*([a-z_]+):", front, re.M)
-        self.assertEqual(keys, ["id", "kind", "what", "why", "source", "who", "when", "session", "said",
+        self.assertEqual(keys, ["id", "kind", "what", "why", "source", "who", "by", "when", "session", "said",
                                 "applies", "paths", "tasks", "tools", "until", "status", "superseded_by",
                                 "breaches", "enforce"])
         self.assertIn("# Run the linter before committing", text)
@@ -160,8 +160,9 @@ class LogAndIndexTest(StoreCase):
         store.rebuild_index(self.root)
         lines = [l for l in self.read("index.md").splitlines() if l.startswith("- ")]
         self.assertEqual(lines, [
-            "- [%s](records/%s.md) · decision · src/api/** · API payloads use snake_case" % (b["id"], b["id"]),
-            "- [%s](records/%s.md) · rule · Bash:git push --force* · Never force-push to main" % (a["id"], a["id"]),
+            "- [%s](records/%s.md) · decision · src/api/** · API payloads use snake_case · claude" % (b["id"], b["id"]),
+            "- [%s](records/%s.md) · rule · Bash:git push --force* · Never force-push to main · claude"
+            % (a["id"], a["id"]),
         ])
 
 
@@ -277,6 +278,46 @@ class NoSecretReachesDiskTest(StoreCase):
         self.assertIsNotNone(store.get_record(self.root, rec["id"]))
         self.assert_clean()
 
+
+
+class WeakReasonTest(StoreCase):
+    """remember.py says so when a why doesn't tell what goes wrong without the rule; the record is saved anyway."""
+
+    def rec(self, what, why, kind="rule"):
+        return store.new_record(kind, what, why=why, who="person")
+
+    def test_weak_reasons(self):
+        import remember
+        what = "Never edit generated API clients by hand"
+        for why in ("", "consistency", "Convention.", "it's best practice", "cleaner", "for consistency",
+                    "standard", "generated API clients are never edited by hand",
+                    "the user asked", "the user asked for it", "it happened twice", "they said so"):
+            with self.subTest(why=why):
+                note = remember.reason_note(self.rec(what, why))
+                self.assertIn("what goes wrong without", note)
+
+    def test_real_reasons_and_other_kinds(self):
+        import remember
+        what = "Never edit generated API clients by hand"
+        for why in ("the generator overwrites them on every build",
+                    "consistency: two styles broke the codegen diff last month",
+                    "the user asked, because a hand edit shipped a broken client"):
+            with self.subTest(why=why):
+                self.assertEqual(remember.reason_note(self.rec(what, why)), "")
+        self.assertEqual(remember.reason_note(self.rec("Use `pnpm test`, not `npm test`", "", kind="failure")), "")
+        self.assertEqual(remember.reason_note(self.rec("The API lives in src/api", "", kind="fact")), "")
+
+    def test_remember_prints_it_and_saves_the_record(self):
+        import subprocess
+        import json
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "remember.py")
+        record = json.dumps({"kind": "rule", "what": "Never edit generated clients by hand", "why": "consistency",
+                             "source": {"who": "person"}})
+        proc = subprocess.run([sys.executable, script], input=record, capture_output=True, text=True,
+                              env=dict(os.environ, CLAUDE_PROJECT_DIR=self.root), cwd=self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("what goes wrong without", proc.stdout)
+        self.assertEqual(len(store.load_records(self.root)), 1)
 
 
 class ImpliedTasksTest(unittest.TestCase):

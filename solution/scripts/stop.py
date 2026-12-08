@@ -128,13 +128,16 @@ def main(hook_input):
     session_id = hook_input.get("session_id") or ""
     records = store.load_records(root)
     added = []
+    git_name = None
     for timestamp, text in messages_to_check(entries):
         for found in decisions.find_decisions(text):
             if already_recorded(found, records, session_id):
                 continue
+            if not found.get("by") and git_name is None:
+                git_name = hooklib.git_user_name(root)
             rec = store.new_record(found["kind"], found["what"], why=found["why"], who="person",
                                    said=found["said"], session=session_id, when=utc_seconds(timestamp),
-                                   until=found.get("until") or "never")
+                                   until=found.get("until") or "never", by=", ".join(found.get("by") or []) or git_name)
             rec, _ = store.add_record(root, rec)
             records = store.load_records(root)
             added.append(rec)

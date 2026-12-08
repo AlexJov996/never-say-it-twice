@@ -4,6 +4,7 @@ Python 3.9+, standard library only.
 """
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -40,13 +41,23 @@ def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
+def git_user_name(root):
+    """The project's git user.name (as git would sign a commit there), or "" when there is none or no git."""
+    try:
+        proc = subprocess.run(["git", "-C", root, "config", "user.name"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
 def suggested_id(kind_prefix="dec", when=None):
     when = when or store.now_utc()
     return "%s-%s-%s" % (kind_prefix, when[:10].replace("-", ""), os.urandom(3).hex())
 
 
-def record_template(session_id, when=None):
-    """The record template Claude fills in, with the time, session and a fresh id code already set."""
+def record_template(session_id, when=None, by=""):
+    """The record template Claude fills in, with the time, session, a fresh id code and by (the project's git user
+    name, for Claude to replace with the names the person gives) already set."""
     when = when or store.now_utc()
     session = json.dumps(session_id or "")
     return "\n".join((
@@ -57,6 +68,7 @@ def record_template(session_id, when=None):
         'why: "<the reason they gave>"',
         "source:",
         "  who: person",
+        "  by: %s" % json.dumps(by or "", ensure_ascii=False),
         '  when: "%s"' % when,
         "  session: %s" % session,
         '  said: "<their exact words>"',
@@ -73,15 +85,17 @@ def record_template(session_id, when=None):
     ))
 
 
-def remember_command(session_id, when=None):
+def remember_command(session_id, when=None, by=""):
     """The exact Bash command that saves a record: the template piped into remember.py."""
     return 'python3 "%s" <<\'RECORD\'\n%s\nRECORD' % (
-        os.path.join(plugin_root(), "scripts", "remember.py"), record_template(session_id, when))
+        os.path.join(plugin_root(), "scripts", "remember.py"), record_template(session_id, when, by))
 
 
 TEMPLATE_NOTES = (
     "Fields: kind is decision | rule | fact | failure | preference, and the id prefix follows it "
     "(dec | rule | fact | fail | pref; keep the date and code). "
+    "source.by: the names the message gives for who decided (\"Priya decided\", \"per Mira\": by: \"Priya\"); "
+    "otherwise keep the name filled in. "
     "Leave applies empty when it holds everywhere; fill it only when they said where, for which task or for which "
     "command it holds (a scoped record is shown only there): applies.paths: globs relative to the project's top (the folder holding .claude/memory/), like "
     "\"src/api/**\"; "
@@ -115,7 +129,7 @@ def describe(rec):
     if rec["why"].strip():
         lines.append("  why: " + store._one_line(rec["why"], 200))
     said = (', said: "%s"' % store._one_line(src["said"], 200)) if src["said"].strip() else ""
-    lines.append("  source: %s, %s (%s)%s" % (src["who"], src["when"], time_since(src["when"]), said))
+    lines.append("  source: %s, %s (%s)%s" % (store.source_label(rec), src["when"], time_since(src["when"]), said))
     scope = ["%s: %s" % (label, ", ".join(rec["applies"][key]))
              for key, label in (("paths", "files"), ("tasks", "tasks"), ("tools", "commands")) if rec["applies"][key]]
     if scope:

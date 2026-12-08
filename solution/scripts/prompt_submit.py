@@ -167,7 +167,8 @@ def build(hook_input):
         for rec in records:
             parts.extend(hooklib.describe(rec))
         parts.append("")
-    parts += [INSTRUCTION, hooklib.TEMPLATE_NOTES, hooklib.remember_command(hook_input.get("session_id"))]
+    by = hooklib.git_user_name(store.project_root(hook_input))
+    parts += [INSTRUCTION, hooklib.TEMPLATE_NOTES, hooklib.remember_command(hook_input.get("session_id"), by=by)]
     if CLAUDE_MD_WORDS.search(hook_input.get("prompt") or ""):
         parts.append(claude_md_instruction())
     return "\n".join(parts)

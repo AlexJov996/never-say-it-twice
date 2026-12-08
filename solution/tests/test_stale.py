@@ -277,7 +277,7 @@ class RememberUntilTest(HookCase):
         self.assertEqual(rec["until"], "the redesign ships")
         self.assertIn("not a condition the plugin can check", out)
         out, rec = self.remember("file src/new exists")
-        self.assertNotIn("note", out)
+        self.assertNotIn("until", out)  # a condition it checks, not yet true: nothing to say about it
         out, rec = self.remember("file src/old gone")  # already true, and not turned around: a warning
         self.assertEqual(rec["until"], "file src/old gone")
         self.assertIn("will be retired at the next session start", out)

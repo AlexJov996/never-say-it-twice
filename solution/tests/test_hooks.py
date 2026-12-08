@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(PLUGIN, "scripts")
@@ -341,6 +342,119 @@ class CorrectionTest(HookCase):
         out = self.say("I told you: no staging deploy, and no staging database seeding")
         self.assertEqual([store.get_record(self.root, r["id"])["breaches"] for r in (a, b)], [0, 0])
         self.assertNotIn("counted as a breach", out)
+
+
+NO_GIT_NAME = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+class PrintedExitCodeTest(HookCase):
+    """A command Claude Code saw succeed, whose output ends with its own non-zero exit code, failed."""
+
+    def test_a_printed_exit_code_is_read(self):
+        import failures
+        cases = (
+            ('./build.sh; echo "EXIT: $?"', "compiling\nEXIT: 1", True),
+            ("./build.sh; echo exit code: $?", "compiling\nexit code: 127\n", True),
+            ('make; echo "BUILD EXIT=$?"', "cc main.c\nBUILD EXIT=2", True),
+            ("./run.sh; echo status $?", "ran\nstatus 1", True),
+            ("npm test 2>&1 | tee log.txt; echo ${PIPESTATUS[0]}", "3 failing\n1", True),
+            ('npm test | tee log.txt; echo "${PIPESTATUS[@]}"', "3 failing\n1 0", True),
+            ('./build.sh; echo "EXIT: $?"', "compiling\nEXIT: 0", False),
+            ('npm test | tee log.txt; echo "${PIPESTATUS[@]}"', "ok\n0 0", False),
+            ("./build.sh", "exit code: 1 in a test fixture\nall 40 passed", False),  # not at the end
+            ("echo 3", "3", False),  # a number, but no exit code asked for
+        )
+        for command, stdout, want in cases:
+            with self.subTest(command=command, stdout=stdout):
+                self.assertEqual(failures.failed_in_output({"stdout": stdout, "stderr": ""}, command), want)
+
+    def test_the_plugins_own_commands_are_left_alone(self):
+        import failures
+        remember = hooklib.remember_command(SESSION) + "; echo EXIT: $?"
+        tidy = 'python3 "%s"; echo EXIT: $?' % os.path.join(hooklib.plugin_root(), "scripts", "tidy.py")
+        for command in (remember, tidy):
+            with self.subTest(command=command[:40]):
+                self.assertFalse(failures.failed_in_output({"stdout": "saved\nEXIT: 1", "stderr": ""}, command))
+
+    def test_the_failure_is_kept_pending(self):
+        import failures
+        self.hook("post_tool_use.py", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                       "tool_input": {"command": './build.sh; echo "EXIT: $?"'},
+                                       "tool_response": {"stdout": "error: missing config\nEXIT: 1", "stderr": ""}})
+        [item] = failures.load_pending(self.root)
+        self.assertEqual(item["command"], "./build.sh")
+
+
+class WhoByNameTest(HookCase):
+    """source.by: the names a decision is attributed to, else the project's git user name."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, NO_GIT_NAME)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def git_name(self, name):
+        for args in (["init", "-q"], ["config", "user.name", name]):
+            subprocess.run(["git"] + args, cwd=self.root, check=True, capture_output=True)
+
+    def test_find_decisions_returns_the_names_it_is_attributed_to(self):
+        cases = (
+            ("Priya decided we use pnpm, not npm.", ["Priya"]),
+            ("Sara and I agreed to deploy only from main.", ["Sara"]),
+            ("Sara and Mira decided to deploy only from main.", ["Sara", "Mira"]),
+            ("Use pnpm, not npm, per Mira.", ["Mira"]),
+            ("According to the build lead Mira, we always run make before pushing.", ["Mira"]),
+            ("Marko je odlučio da koristimo pnpm umesto npm.", ["Marko"]),
+            ("Laut Jana verwenden wir pnpm statt npm.", ["Jana"]),
+            ("Según Lucía, usamos pnpm en lugar de npm.", ["Lucía"]),
+            ("Selon Camille, on utilise pnpm au lieu de npm.", ["Camille"]),
+            ("We decided to use pnpm, not npm.", []),
+            ("We use pnpm, not npm, because Docker caches it.", []),
+        )
+        for text, names in cases:
+            with self.subTest(text):
+                [found] = decisions.find_decisions(text)
+                self.assertEqual(found["by"], names)
+
+    def stop(self, text):
+        return self.hook("stop.py", {"hook_event_name": "Stop", "stop_hook_active": False,
+                                     "transcript_path": self.transcript([user(text)])})
+
+    def test_the_stop_hook_saves_the_name(self):
+        self.git_name("Ana Test")
+        self.stop("Priya decided we use pnpm, not npm.")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["source"]["by"], "Priya")
+
+    def test_else_the_git_user_name_and_else_nothing(self):
+        self.stop("We decided to use pnpm, not npm.")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["source"]["by"], "")
+        shutil.rmtree(store.memory_dir(self.root))
+        self.git_name("Ana Test")
+        self.stop("We decided to use pnpm, not npm.")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["source"]["by"], "Ana Test")
+
+    def test_it_is_shown_in_the_record_the_index_and_at_session_start(self):
+        rec = self.add("Use pnpm, not npm", why="npm's lockfile breaks CI", by="Mira")
+        text = read(store.record_path(self.root, rec["id"]))
+        self.assertIn('  by: "Mira"', text)
+        self.assertIn("Source: person (Mira), %s" % rec["source"]["when"], text)
+        self.assertIn("person (Mira)", read(os.path.join(store.memory_dir(self.root), "index.md")))
+        self.assertIn("source: person (Mira), %s" % rec["source"]["when"], self.hook("session_start.py"))
+
+    def test_the_template_carries_the_git_name(self):
+        self.git_name("Ana Test")
+        out = self.hook("prompt_submit.py", {"prompt": "hello"})
+        data = store._coerce(store.parse_frontmatter(out[out.index("---\n"):]))
+        self.assertEqual(data["source"]["by"], "Ana Test")
+
+    def test_it_is_scrubbed(self):
+        text, secret = SECRETS["github token"]
+        rec = self.add("Use pnpm, not npm", by=text)
+        self.assertNotIn(secret, read(store.record_path(self.root, rec["id"])))
 
 
 class StopTest(HookCase):

@@ -37,7 +37,7 @@ WRITTEN_PREFIX = "rule-md-"
 # Every field of a record, in the order it is written. Dotted names are nested under source: and applies:.
 FIELDS = (
     ("id", str), ("kind", str), ("what", str), ("why", str),
-    ("source.who", str), ("source.when", str), ("source.session", str), ("source.said", str),
+    ("source.who", str), ("source.by", str), ("source.when", str), ("source.session", str), ("source.said", str),
     ("applies.paths", list), ("applies.tasks", list), ("applies.tools", list),
     ("until", str), ("status", str), ("superseded_by", str), ("breaches", int), ("enforce", str),
 )
@@ -51,7 +51,8 @@ _YAML_WORDS = {"true", "false", "yes", "no", "on", "off", "null", "y", "n"}
 
 INDEX_HEADER = (
     "# Project memory\n\n"
-    "Active records kept by the never-say-it-twice plugin, one per line: id · kind · where it applies · what.\n"
+    "Active records kept by the never-say-it-twice plugin, one per line: id · kind · where it applies · what · who "
+    "said it.\n"
     "This file is rebuilt from records/: change a record, not this file.\n\n"
 )
 LOG_HEADER = (
@@ -305,15 +306,16 @@ def new_id(kind, what, when, salt=""):
 
 
 def new_record(kind, what, why="", who="claude", said="", session="", paths=(), tasks=(), tools=(),
-               until="never", enforce="remind", when=None, rec_id=None):
-    """Build a complete, active record. It is not written: pass it to add_record or write_record."""
+               until="never", enforce="remind", when=None, rec_id=None, by=""):
+    """Build a complete, active record. It is not written: pass it to add_record or write_record. by is who said
+    it, by name ("Mira", "Sara, Mira"), when known."""
     when = when or now_utc()
     if kind not in KINDS:
         raise ValueError("kind must be one of %s, not %r" % ("|".join(KINDS), kind))
     rec = {
         "id": rec_id or new_id(kind, what, when, session),
         "kind": kind, "what": what, "why": why,
-        "source": {"who": who, "when": when, "session": session, "said": said},
+        "source": {"who": who, "by": by, "when": when, "session": session, "said": said},
         "applies": {"paths": list(paths), "tasks": list(tasks), "tools": list(tools)},
         "until": until, "status": "active", "superseded_by": "", "breaches": 0, "enforce": enforce,
     }
@@ -435,7 +437,16 @@ def render_record(rec):
         lines.append("")
         lines.append("Why: " + _one_line(rec["why"], 400))
     lines.append("")
+    lines.append("Source: %s, %s." % (source_label(rec), rec["source"]["when"]))
+    lines.append("")
     return "\n".join(lines)
+
+
+def source_label(rec):
+    """ "person (Mira)": who said it, with the name when it is known; "person" when not."""
+    src = rec["source"]
+    by = _one_line(src.get("by") or "", 80)
+    return "%s (%s)" % (src["who"], by) if by else src["who"]
 
 
 _TASK_FILLER = {"run", "exec", "run-script", "x", "--"}
@@ -567,7 +578,7 @@ def parse_frontmatter(text):
 def _coerce(data):
     """Turn parsed frontmatter into a complete record, filling defaults for missing fields."""
     rec = {"id": "", "kind": "", "what": "", "why": "",
-           "source": {"who": "claude", "when": "", "session": "", "said": ""},
+           "source": {"who": "claude", "by": "", "when": "", "session": "", "said": ""},
            "applies": {"paths": [], "tasks": [], "tools": []},
            "until": "never", "status": "active", "superseded_by": "", "breaches": 0, "enforce": "remind"}
     for field, kind in FIELDS:
@@ -857,7 +868,7 @@ def render_rule_file(rec):
         lines += ["Why: " + _one_line(rec["why"], 400), ""]
     src = rec["source"]
     said = (' They said: "%s"' % _one_line(src["said"], 300)) if src["said"].strip() else ""
-    lines += ["Source: %s, %s.%s" % (src["who"], src["when"], said), ""]
+    lines += ["Source: %s, %s.%s" % (source_label(rec), src["when"], said), ""]
     return "\n".join(lines)
 
 
@@ -902,8 +913,8 @@ def rebuild_index(root, records=None):
     sync_rule_files(root, records)
     active = [r for r in records if r["status"] == "active"]
     active.sort(key=lambda r: (KINDS.index(r["kind"]), r["id"]))
-    lines = ["- [%s](records/%s.md) · %s · %s · %s" % (r["id"], r["id"], r["kind"], scope_words(r), _one_line(r["what"]))
-             for r in active]
+    lines = ["- [%s](records/%s.md) · %s · %s · %s · %s" % (r["id"], r["id"], r["kind"], scope_words(r),
+                                                          _one_line(r["what"]), source_label(r)) for r in active]
     _write_text(os.path.join(memory_dir(root), "index.md"),
                 INDEX_HEADER + ("\n".join(lines) if lines else "_No active records yet._") + "\n")
 

@@ -1,7 +1,8 @@
 """Find decision-shaped statements in what the person wrote, without a model call.
 
-find_decisions(text) returns one dict per statement: kind, what, why, said (the exact words, as written) and
-until (a condition conditions.py can check, lifted out of what, or "never").
+find_decisions(text) returns one dict per statement: kind, what, why, said (the exact words, as written),
+until (a condition conditions.py can check, lifted out of what, or "never") and by (the names it is attributed to:
+"Priya decided", "per Mira"; [] when the text names nobody).
 It is deliberately cautious: questions, "I don't know"-style sentences and short fragments are not decisions.
 Besides English it knows the common shapes in Serbian (Latin and Cyrillic, with or without diacritics), German,
 Spanish and French: "od sada", "ab sofort", "a partir de ahora", "désormais"; always / never; "we decided"; the
@@ -60,6 +61,56 @@ _SHAPES += (
                 r"(?=\W|$)", _I), "preference"),
 )
 
+# Who a decision is attributed to, by name: "Priya decided", "Sara and I agreed", "per Mira", "according to the
+# build lead Mira", and the same in Serbian, German, Spanish and French. A name is a capitalised word with a lower-case
+# letter after its first (so "CI" and "I" are none), and not one of _NOT_NAMES. Only names the text itself gives.
+_NOT_NAMES = frozenset("""
+    We You They He She It The This That These Those Our Everyone Everybody Nobody Somebody Someone Team Management
+    Never Always Use Don't Do Please Remember Note From Going Let's Also And But So Ok Okay Yes No Per According
+    Mi Vi Oni Ja Ti On Ona Ono Wir Ich Du Er Sie Es Ihr Man Das Der Die Plan Projekt Kunde
+    Nosotros Yo Ellos Ellas Usted Nous Je Il Elle Ils Elles Vous Tu
+    Ми Ви Они Ја Ти Он Она
+""".split())
+_UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĘĚĞĪĮİŁŃŇŌŐŒŘŚŞŠŢŤŪŮŰŲŹŻŽА-ЯЂЈЉЊЋЏ"
+_N = r"(?!(?:%s)(?![\w'-]))[%s][^\W\d_]+(?:[-'][%s][^\W\d_]+)?" % (
+    "|".join(sorted(map(re.escape, _NOT_NAMES), key=len, reverse=True)), _UPPER, _UPPER)
+_NAMES = r"(?P<names>%s(?:(?:,\s*|\s+(?:and|i|и|und|y|et)\s+)%s)*)" % (_N, _N)
+_SELF = r"(?:\s+(?:and\s+I|i\s+ja|и\s+ја|und\s+ich|y\s+yo|et\s+moi))?"
+_ATTRIBUTIONS = tuple(re.compile(p) for p in (
+    # Name(s) [and I] decided ...
+    r"(?:^|(?<=\s))%s%s\s+(?:have\s+|has\s+|had\s+)?(?:decided|agreed|chose|settled\s+on|wants?|said|says|"
+    r"prefers?|insists?|asked)\b" % (_NAMES, _SELF),
+    r"(?:^|(?<=\s))%s%s\s+(?:je|su|smo|је|су|смо)\s+(?:se\s+|се\s+)?(?:odlu[čc]\w+|dogovori\w+|rek(?:ao|la|li)|"
+    r"re[šs]i\w+|izabra\w+|одлучи\w+|договори\w+|рек(?:ао|ла|ли)|реши\w+)" % (_NAMES, _SELF),
+    r"(?:^|(?<=\s))%s%s\s+(?:hat|haben|hatte|hatten)\s+(?:uns\s+)?(?:\S+\s+){0,4}?(?:entschieden|beschlossen|gesagt|"
+    r"festgelegt|geeinigt)" % (_NAMES, _SELF),
+    r"(?:^|(?<=\s))%s%s\s+(?:decidi[óo]|decidimos|dijo|acord[óo]|acordamos|eligi[óo]|quiere|prefiere)" % (_NAMES, _SELF),
+    r"(?:^|(?<=\s))%s%s\s+(?:a|avons|ont)\s+(?:d[ée]cid[ée]|dit|convenu|choisi|tranch[ée])" % (_NAMES, _SELF),
+    # per Name, according to [the build lead] Name, as Name said, Name's call
+    r"(?:^|(?<=\W))(?:[Pp]er|[Aa]ccording\s+to|[Pp]rema|[Пп]рема|[Ll]aut|[Ss]eg[úu]n|[Ss]elon|[Dd]'apr[èe]s)\s+"
+    r"(?:(?:the|our|my|dem|der|unserem|unserer|el|la|nuestro|nuestra|le|notre)\s+(?:[^\W\d_A-Z][\w-]*\s+){0,3})?"
+    + _NAMES,
+    r"(?:^|(?<=\W))(?:[Aa]s|[Kk]ako\s+(?:je\s+)?(?:rekao|rekla|kaže|kaze)|[Ww]ie|[Cc]omo\s+dijo|[Cc]omme\s+l'a\s+dit)"
+    r"\s+%s(?:\s+(?:said|says|suggested|wanted|sagt|gesagt))?" % _NAMES,
+    r"(?:^|(?<=\s))%s's\s+(?:call|decision|rule)\b" % _NAMES,
+))
+
+
+def attributed_names(text):
+    """The names text attributes a decision to, in the order given, each once: ["Sara", "Mira"]."""
+    found = []
+    for pattern in _ATTRIBUTIONS:
+        for m in pattern.finditer(text or ""):
+            for name in re.split(r",\s*|\s+(?:and|i|и|und|y|et)\s+", m.group("names")):
+                if name in _NOT_NAMES or not any(c.islower() for c in name[1:]) or name in found:
+                    continue
+                found.append(name)
+    return found
+
+
+# "Priya decided ...", "Sara and I agreed ...": a decision, as "we decided" is.
+_SHAPES += tuple((pattern, "decision") for pattern in _ATTRIBUTIONS[:5])
+
 # Sentences that look like rules but are not ("I don't know", "don't worry").
 _NOT_A_DECISION = re.compile(
     r"\b(?:i|you|we) (?:don'?t|do not) (?:know|think|understand|see|get|remember|care|mind)\b"
@@ -114,9 +165,19 @@ _LEAD_INS = (
     re.compile(r"^(?:nous avons|on a) (?:d[ée]cid[ée]|convenu)(?:\s+(?:de|que)\s+|\s+d'|\s+qu'|\s+)", _I),
     re.compile(r"^we(?:'ve| have)? (?:just )?(?:decided|agreed|chose|settled)(?: on| to| that)?\s+", _I),
     re.compile(r"^let'?s\s+", _I),
+    # "Priya decided we ...", "Sara and I agreed to ...": the name leads in like "we decided"
+    re.compile(r"^%s%s\s+(?:have\s+|has\s+)?(?:decided|agreed|chose|settled)(?: on| to| that)?\s+" % (_NAMES, _SELF)),
+    re.compile(r"^(?:[Pp]er|[Aa]ccording\s+to|[Pp]rema|[Ll]aut|[Ss]eg[úu]n|[Ss]elon|[Dd]'apr[èe]s)\s+(?:(?:the|our|my|dem|"
+               r"der|unserem|unserer|el|la|nuestro|nuestra|le|notre)\s+(?:[^\W\d_A-Z][\w-]*\s+){0,3})?%s,?\s+" % _NAMES),
+    re.compile(r",?\s+(?:per|according\s+to)\s+(?:(?:the|our|my)\s+(?:[^\W\d_A-Z][\w-]*\s+){0,3})?%s$" % _NAMES),
     re.compile(r"^(?:from now on|going forward|from here on),?\s+", _I),
     re.compile(r",?\s+(?:from now on|going forward|from here on)$", _I),
 )
+
+
+# "Marko je odlučio da ...", "Jana hat entschieden, dass ...", "Lucía decidió que ...", "Camille a décidé de ...".
+_LEAD_INS += tuple(re.compile("^" + p.pattern[len(r"(?:^|(?<=\s))"):] + r",?\s*(?:(?:da|да|dass|que|de)\s+|qu'|d')?")
+                   for p in _ATTRIBUTIONS[1:5])
 
 
 def _split_sentences(block):
@@ -187,8 +248,9 @@ def clean_what(text):
 
 
 def find_decisions(text):
-    """Decision-shaped statements in text: [{kind, what, why, said, until}]. A following sentence that gives the reason
-    ("Because ...") becomes the why, and is part of said."""
+    """Decision-shaped statements in text: [{kind, what, why, said, until, by}]. A following sentence that gives the
+    reason ("Because ...") becomes the why, and is part of said. by is the names said attributes it to
+    (attributed_names), [] when it gives none."""
     found = []
     parts = sentences(text or "")
     i = 0
@@ -206,6 +268,7 @@ def find_decisions(text):
             i += 1
         head, until = split_until(head)
         what = clean_what(head) or clean_what(sentence)
-        found.append({"kind": kind, "what": what, "why": why, "said": said, "until": until})
+        found.append({"kind": kind, "what": what, "why": why, "said": said, "until": until,
+                      "by": attributed_names(said)})
         i += 1
     return found

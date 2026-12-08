@@ -72,11 +72,47 @@ def masked_by_filter(command):
     return True
 
 
+# An exit code the command printed itself, as the last line of its output: "EXIT: 1", "exit code: 127",
+# "BUILD EXIT=2", "status 1" (./build.sh; echo "EXIT: $?").
+_PRINTED_EXIT = re.compile(r"^\s*(?:[\w-]+\s+)?(?:exit(?:\s*(?:code|status))?|status|rc|return\s*code)\s*[:=]?\s*(\d+)\s*$",
+                           re.I)
+# A bare number, or numbers, printed by a command that asked for $? or PIPESTATUS (echo "${PIPESTATUS[@]}").
+_PRINTED_CODES = re.compile(r"^\s*(?:[\w-]+\s*[:=]\s*)?(\d+(?:\s+\d+)*)\s*$")
+
+
+def _plugin_command(command):
+    """True for the plugin's own remember.py and tidy.py commands: what they print is no exit code of the project."""
+    scripts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+    roots = {scripts, os.path.join(os.environ.get("CLAUDE_PLUGIN_ROOT", "") or scripts, "scripts")}
+    return any(os.path.join(r, name) in command for r in roots for name in ("remember.py", "tidy.py"))
+
+
+def printed_exit_code(stdout, command):
+    """True when the output ends with a non-zero exit code the command printed itself."""
+    if not isinstance(command, str) or _plugin_command(command):
+        return False
+    lines = [l for l in (stdout or "").splitlines() if l.strip()]
+    if not lines:
+        return False
+    last = lines[-1]
+    m = _PRINTED_EXIT.match(last)
+    if m:
+        return int(m.group(1)) != 0
+    if "$?" in command or "PIPESTATUS" in command:
+        m = _PRINTED_CODES.match(last)
+        if m:
+            return any(int(code) != 0 for code in m.group(1).split())
+    return False
+
+
 def failed_in_output(tool_response, command=None):
-    """For a command Claude Code reported as successful: unmistakable failure lines in its stderr, or, when the
-    command was piped into an output filter, in its output."""
+    """For a command Claude Code reported as successful: unmistakable failure lines in its stderr, a non-zero exit
+    code it printed itself at the end of its output (printed_exit_code), or, when the command was piped into an
+    output filter, failure lines in its output."""
     response = tool_response or {}
     if _STDERR_FAILURE.search(response.get("stderr") or ""):
+        return True
+    if printed_exit_code(response.get("stdout"), command):
         return True
     if masked_by_filter(command):
         return bool(_OUTPUT_FAILURE.search((response.get("stdout") or "") + "\n" + (response.get("stderr") or "")))
