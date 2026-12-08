@@ -73,11 +73,13 @@ def masked_by_filter(command):
 
 
 # An exit code the command printed itself, as the last line of its output: "EXIT: 1", "exit code: 127",
-# "BUILD EXIT=2", "status 1" (./build.sh; echo "EXIT: $?").
-_PRINTED_EXIT = re.compile(r"^\s*(?:[\w-]+\s+)?(?:exit(?:\s*(?:code|status))?|status|rc|return\s*code)\s*[:=]?\s*(\d+)\s*$",
-                           re.I)
-# A bare number, or numbers, printed by a command that asked for $? or PIPESTATUS (echo "${PIPESTATUS[@]}").
-_PRINTED_CODES = re.compile(r"^\s*(?:[\w-]+\s*[:=]\s*)?(\d+(?:\s+\d+)*)\s*$")
+# "BUILD EXIT=2", "exit status 1" (./build.sh; echo "EXIT: $?").
+# "status" alone is no exit code: "HTTP status 200" (curl -w), "deploy status 3". Only "exit status" is.
+_PRINTED_EXIT = re.compile(r"^\s*(?:[\w-]+\s+)?(?:exit(?:[\s-]*(?:code|status))?|rc|ret(?:urn)?[\s-]*code)\s*[:=]?\s*"
+                           r"(\d+)\s*$", re.I)
+# A bare number, or numbers, printed by a command that asked for $? or PIPESTATUS (echo "${PIPESTATUS[@]}"), after
+# at most one label word: "2", "code=2", "status 1" (echo status $?).
+_PRINTED_CODES = re.compile(r"^\s*(?:[A-Za-z_][\w-]*(?:\s*[:=]\s*|\s+))?(\d+(?:\s+\d+)*)\s*$")
 
 
 def _plugin_command(command):

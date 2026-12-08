@@ -47,6 +47,26 @@ class CommandTest(unittest.TestCase):
                          ["Error: this project uses pnpm, npm breaks the lockfile. Run: pnpm test"])
 
 
+class PrintedExitCodeTest(unittest.TestCase):
+    """An exit code the command printed itself ("exit status 1", "EXIT: 1", "echo $?") counts as a failure; a
+    status line that is no exit code ("HTTP status 200", "deploy status 3") does not."""
+
+    def test_a_status_line_is_no_exit_code(self):
+        for stdout, command in (("HTTP status 200", "curl -s -o /dev/null -w 'HTTP status %{http_code}' http://x"),
+                                ("Status 404", "curl -s x"), ("deploy status 3", "kubectl rollout status x"),
+                                ("Status: 2", "x")):
+            with self.subTest(stdout=stdout):
+                self.assertFalse(failures.printed_exit_code(stdout, command))
+
+    def test_an_exit_code_is_read(self):
+        for stdout, command in (("exit status 1", "x"), ("exit-status 1", "x"),
+                                ("EXIT: 1", "./build.sh; echo EXIT: $?"), ("exit code: 127", "x"), ("rc=1", "x"),
+                                ("return code 2", "x"), ("retcode=3", "x"),
+                                ("done\n2", "make; echo $?"), ("ran\nstatus 1", "./run.sh; echo status $?")):
+            with self.subTest(stdout=stdout):
+                self.assertTrue(failures.printed_exit_code(stdout, command))
+
+
 class LearnTest(unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-fail-"))
