@@ -666,3 +666,96 @@ def enforced_on(rec, root=None):
         return "breaches are counted on: %s (from its what)" % ", ".join(paths)
     return ("note: this never-rule names no command or path the plugin can match, so a breach can't be counted and it "
             "will never block. To have it enforced, put the command in backticks in what (Never run `git stash`).")
+
+
+def _tools_shown(tools):
+    """["Bash:git push --force*", "Bash:git push -f*", "Edit"] as "Bash `git push --force*`, `git push -f*`, Edit"."""
+    out, last = [], None
+    for pattern in tools:
+        name, sep, rest = pattern.partition(":")
+        name, rest = name.strip(), rest.strip()
+        if not sep or not rest:
+            out.append(name)
+            last = None
+        else:
+            out.append(("`%s`" if name == last else "%s `%%s`" % name) % rest)
+            last = name
+    return ", ".join(out)
+
+
+def enforced_on_short(rec, root=None):
+    """What session start says after "enforced on: " for a never-rule: the commands or paths a breach is counted
+    on, or in a few words why none. The long form, for whoever saved it, is enforced_on."""
+    if not is_never_rule(rec):
+        return ""
+    if is_code_rule(rec, root):
+        return "nothing: a rule about code, shown on prompts that name its words"
+    a = rec["applies"]
+    if a["tools"] or a["paths"]:
+        return ", ".join(p for p in (_tools_shown(a["tools"]), ", ".join(a["paths"])) if p)
+    qualifier = condition(rec, root)
+    if qualifier:
+        return "nothing automatically: it has a condition ('%s'), so it is only reminded" % qualifier
+    implied = implied_commands(rec)
+    if implied:
+        return ", ".join("Bash " + ", ".join("`%s`" % s for s in scopes.spellings(c, root)) for c in implied)
+    paths = implied_paths(rec, root)
+    if paths:
+        return ", ".join(paths)
+    return "nothing the plugin can match (no command or path in backticks in what)"
+
+
+# The articles and words after "to" / "on" that name no branch or target: "to the main branch" is main, "on your
+# own" and "into this repo" are none.
+_TARGET_PREPOSITION = re.compile(r"(?<![\w-])(?:to|on|onto|into|against)\s+((?:(?:the|a|an)\s+)?`?[^\s`]+`?)",
+                                 re.I)
+_NOT_A_TARGET = _TAIL_STOP | frozenset("my your our their his her me us you them prod production".split())
+
+
+def target_words(rec):
+    """The branch or target words a never-rule's forbidden part names after to / on / onto / into / against:
+    ["main"] from "Never force-push to main in this repo", from "... to `main`" and from "... to the main
+    branch"; none from "Never run `pnpm db:push`" or "... on your own"."""
+    if not is_never_rule(rec):
+        return []
+    body = tidy.body_of(rec["what"])
+    negation = tidy._NEGATIVE_START.match(body)
+    if not negation:
+        return []
+    rest = body[negation.end():].strip()
+    end = _clause_end(rest)
+    rest = rest[:end.start()] if end else rest
+    sentence = _SENTENCE_END.search(rest)
+    rest = rest[:sentence.start()] if sentence else rest
+    words = []
+    for match in _TARGET_PREPOSITION.finditer(rest):
+        word = match.group(1).split()[-1].strip("`")
+        if (_SHELL_WORD.match(word) and word.isascii() and word.lower() not in _NOT_A_TARGET
+                and not word.startswith("-") and word not in words):
+            words.append(word)
+    return words
+
+
+def narrow_to_what(rec):
+    """Narrow the Bash patterns of a never-rule that are broader than its sentence: "Never force-push to main" saved
+    with "Bash:git push --force*" becomes "Bash:git push --force* main". Only target words (target_words), and only
+    when no Bash pattern has one already. Changes rec; returns the new patterns, or [] when nothing changed."""
+    tools = rec["applies"]["tools"]
+    bash = [p for p in tools if p.partition(":")[0].strip() == "Bash" and p.partition(":")[2].strip()]
+    targets = target_words(rec)
+    if not bash or not targets:
+        return []
+    has = lambda pattern, word: re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(word), pattern.partition(":")[2])
+    if any(has(p, w) for p in bash for w in targets):
+        return []
+    out, narrowed = [], []
+    for pattern in tools:
+        if pattern not in bash:
+            out.append(pattern)
+            continue
+        for word in targets:
+            new = "%s %s" % (pattern.rstrip(), word)
+            out.append(new)
+            narrowed.append(new)
+    rec["applies"]["tools"] = out
+    return narrowed

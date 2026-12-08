@@ -110,6 +110,65 @@ class SessionStartTest(HookCase):
         store.retire(self.root, rec["id"], "server is gone")
         self.assertNotIn(rec["id"], self.hook("session_start.py"))
 
+    def test_a_never_rule_is_shown_whatever_its_scope_with_where_it_is_enforced(self):
+        push = self.add("Never force-push to main in this repo", why="others build on main",
+                        tools=["Bash:git push --force*"])
+        dist = self.add("Never edit files in dist by hand", kind="rule", why="the build overwrites them",
+                        paths=["dist/**"])
+        wide = self.add("Prices are integer cents", why="floats broke the invoice totals")
+        scoped = self.add("Run psql only against the replica", kind="rule", tools=["Bash:psql*"])
+        out = self.hook("session_start.py")
+        block = out.split("Project-wide records")[1]
+        for rec in (push, dist, wide):
+            self.assertIn(rec["id"], block)
+        self.assertNotIn(scoped["id"], out)
+        self.assertIn("  enforced on: Bash `git push --force*`", block)
+        self.assertIn("  enforced on: dist/**", block)
+        # never-rules first, then the rest, then the count, which leaves the never-rules out
+        self.assertLess(block.index(push["id"]), block.index(wide["id"]))
+        self.assertLess(block.index(dist["id"]), block.index(wide["id"]))
+        self.assertIn("1 more record applies only to certain folders, tasks or commands", block)
+        self.assertLess(block.index(wide["id"]), block.index("1 more record applies"))
+
+    def test_dead_pointers_and_duplicates_share_three_short_lines(self):
+        for rel, text in (("Makefile", "build:\n\techo hi\n.PHONY: build\n"),
+                          ("CLAUDE.md", "# Project\n\n- Use pnpm for installs.\n- Keep functions short.\n"
+                                        "- Always run make test before pushing.\n- Run make lint after every edit.\n"
+                                        "- Use pnpm for installs.\n- Keep functions short.\n")):
+            with open(os.path.join(self.root, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        out = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        lines = [l for l in out.splitlines() if l.startswith(("- Tidy:", "- Possibly stale: CLAUDE.md"))]
+        self.assertEqual(len(lines), 4, out)
+        self.assertEqual(lines[-1], "- Tidy: 1 more; run /never-say-it-twice:tidy for all of them.")
+        self.assertEqual(len([l for l in lines if "repeats line" in l]) + len(
+            [l for l in lines if l.startswith("- Possibly stale: CLAUDE.md")]), 3)
+        self.assertTrue(any(l.startswith("- Possibly stale: CLAUDE.md line 5") for l in lines), lines)
+        self.assertNotIn("Propose", out)
+        report = self.hook("tidy.py")  # the edits stay in tidy
+        self.assertIn("CLAUDE.md line 7 repeats line 3.", report)
+        self.assertIn("CLAUDE.md line 8 repeats line 4.", report)
+        self.assertIn("CLAUDE.md line 5 points at what is gone", report)
+        self.assertIn("CLAUDE.md line 6 points at what is gone", report)
+
+    def test_a_never_rule_without_a_command_says_so_in_one_short_line(self):
+        rec = self.add("Never deploy on Fridays", kind="rule", why="nobody is around on the weekend")
+        out = self.hook("session_start.py")
+        self.assertIn(rec["id"], out)
+        self.assertIn("  enforced on: nothing the plugin can match", out)
+        self.assertNotIn("more record", out)
+
+    def test_never_rules_come_first_and_it_still_stays_short(self):
+        words = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa "
+                 "quebec romeo sierra tango uniform victor whiskey xray yankee zulu").split()
+        for n, word in enumerate(words):
+            self.add("Prefer %sware over %stool for %sjobs" % (word, word, word), why="reason %d" % n)
+        push = self.add("Never force-push to main", tools=["Bash:git push --force*"], why="others build on main")
+        out = self.hook("session_start.py")
+        self.assertLessEqual(len(out.splitlines()), 62)
+        self.assertIn(push["id"], out)
+        self.assertIn("more in .claude/memory/index.md", out)
+
 
 NPM_LINE = "- Never run `npm install`"
 GENERATED_LINE = "- Don't edit anything in `src/generated/`"
@@ -885,6 +944,43 @@ class RememberCommandTest(HookCase):
 
     def remember(self, text, args=()):
         return run_hook("remember.py", None, self.root, args=args, stdin=text)
+
+    def test_a_never_rule_s_patterns_are_narrowed_to_the_target_it_names(self):
+        proc = self.remember(json.dumps({
+            "kind": "decision", "what": "Never force-push to main in this repo", "why": "others build on main",
+            "source": {"who": "person", "said": "never force-push to main in this repo"},
+            "applies": {"tools": ["Bash:git push --force*", "Bash:git push -f*"]}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git push --force* main", "Bash:git push -f* main"])
+        self.assertEqual(rec["kind"], "decision")  # the kind is left as given
+        self.assertIn("narrowed to what you said: Bash:git push --force* main, Bash:git push -f* main", proc.stdout)
+        import scopes
+        for command, hit in (("git push --force origin main", True), ("git push -f origin main", True),
+                             ("git push --force origin feature", False)):
+            self.assertEqual(scopes.tool_matches(rec, "Bash", {"command": command}, []), hit, command)
+
+    def test_patterns_the_sentence_does_not_go_beyond_are_kept(self):
+        for what, tools in (("Never run `pnpm db:push`", ["Bash:pnpm db:push*"]),
+                            ("Never force-push to main", ["Bash:git push --force* main"]),
+                            ("Never force-push to main", ["Bash:git push --force* main", "Bash:git push -f*"]),
+                            ("Never push to the main branch", ["Bash:git push * main"]),
+                            ("Use pnpm to install packages", ["Bash:pnpm*"])):
+            with self.subTest(what=what, tools=tools):
+                shutil.rmtree(store.memory_dir(self.root), ignore_errors=True)
+                proc = self.remember(json.dumps({"kind": "rule", "what": what, "why": "it broke the build once",
+                                                 "source": {"who": "person", "said": what},
+                                                 "applies": {"tools": tools}}))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                [rec] = store.load_records(self.root)
+                self.assertEqual(rec["applies"]["tools"], tools)
+                self.assertNotIn("narrowed", proc.stdout)
+
+    def test_the_template_notes_leave_a_never_rule_s_applies_empty(self):
+        self.assertIn("A never-rule is kind: rule. Leave applies empty when the sentence already names the command: "
+                      "the plugin reads it from what. List spellings in applies.tools only when the sentence does not "
+                      "contain them.", hooklib.TEMPLATE_NOTES)
+        self.assertNotIn("for a never-rule list each spelling", hooklib.TEMPLATE_NOTES)
 
     def test_saves_the_filled_template(self):
         template = hooklib.record_template(SESSION).replace("<the decision, rule or fact, in one line>", "Use pnpm") \

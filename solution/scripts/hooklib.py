@@ -102,8 +102,9 @@ TEMPLATE_NOTES = (
     "applies.tasks: words of the prompts it is for; "
     'applies.tools: patterns like "Bash:git push --force*" or "Edit" (matched word by word: the program and '
     "subcommand first, with any options between them passed over, so \"Bash:git stash*\" also takes "
-    "\"git -C . stash\"; then each other word in order, anywhere after; for a never-rule list each spelling, like "
-    '"Bash:git push --force*" and "Bash:git push -f*"). '
+    "\"git -C . stash\"; then each other word in order, anywhere after). "
+    "A never-rule is kind: rule. Leave applies empty when the sentence already names the command: the plugin reads "
+    "it from what. List spellings in applies.tools only when the sentence does not contain them. "
     "until: when it stops holding, if they said so, in a form the plugin checks at each session start (" +
     conditions.FORMS_HELP + "); else never. "
     "enforce: remind, even for a never-rule (the plugin makes it block by itself once it has been broken twice); "

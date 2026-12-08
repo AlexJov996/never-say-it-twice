@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """SessionStart hook: create the memory store if it is missing, then print (as context for Claude) the full
-what / why / source of every active project-wide record. Scoped records (paths, tasks or tools) are left out
-entirely; scopes.py brings each one back at its moment.
+what / why / source of every active project-wide record, and of every active never-rule whatever its scope, with
+what it is enforced on (never-rules first). Other scoped records (paths, tasks or tools) are only counted; scopes.py
+brings each one back at its moment.
 
 Before that, it checks what may have changed since the last session:
 - a record whose `until` condition is now true is retired (the record file stays; its rule file goes);
-- a record, or a line of the project's CLAUDE.md, that points at a path, script, make target or command that is
-  no longer there is flagged as possibly stale. Records are marked stale; CLAUDE.md is never changed here;
-- when a record or CLAUDE.md changed since the last time, tidy.py's findings (duplicates, contradictions, long
-  lines), at most ten lines, each with the exact edit to propose."""
+- a record that points at a path, script, make target or command that is no longer there is marked stale;
+- tidy's findings, one short line each without the edit (that stays in /never-say-it-twice:tidy): the CLAUDE.md
+  lines that point at something gone (every time; CLAUDE.md is never changed here) and, when a record or CLAUDE.md
+  changed since the last time, duplicates and contradictions; three at most, then an "N more" line; and one line
+  that counts the long lines.
+Claude is told to mention these only when the person's prompt is about CLAUDE.md or the project memory."""
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conditions  # noqa: E402
+import enforce  # noqa: E402
 import hooklib  # noqa: E402
 import retire  # noqa: E402
 import scopes  # noqa: E402
@@ -46,12 +50,12 @@ def retire_due(root):
 
 
 def check_stale(root, project):
-    """Flag records and CLAUDE.md lines that point at something no longer there. A record flagged before whose
-    references are all back is made active again. One line per finding."""
+    """Flag records that point at something no longer there; a record flagged before whose references are all back
+    is made active again. One line per record."""
     lines = []
     for rec in store.load_records(root):
         if rec["status"] not in ("active", "stale") or rec["id"].startswith(store.WRITTEN_PREFIX):
-            continue  # an imported never-line: its CLAUDE.md line is checked below
+            continue  # an imported never-line: its CLAUDE.md line is checked by stale_claude_md
         gone = retire.missing_for(root, rec, project)
         if not gone:
             if rec["status"] == "stale" and rec["id"] in store.logged_ids(root, "stale"):
@@ -63,22 +67,23 @@ def check_stale(root, project):
             store.retire(root, rec["id"], sentences, status="stale")
         lines.append('Possibly stale: %s ("%s"): %s. Confirm or retire with %s %s.'
                      % (rec["id"], store._one_line(rec["what"], 80), sentences, retire.COMMAND, rec["id"]))
-    for rel, number, line, sentences in stale.check_claude_md(root, project):
-        original = tidy._original_line(root, rel, number) or line
-        _, _, _, new = tidy.dead_pointer_proposal(root, rel, number, original, stale.missing(
-            stale.references(original, root), project), project)
-        edit = ('replacing it with "%s"' % new.strip()) if new else "the edit"
-        lines.append('Possibly stale: %s line %d ("%s"): %s. Propose %s to the person; change %s only if they '
-                     "accept." % (rel, number, store._one_line(line, 100), "; ".join(sentences), edit, rel))
     return lines
 
 
+def stale_claude_md(root, project):
+    """The CLAUDE.md lines that point at something gone, one short line each. They are tidy's dead pointers: the
+    edit to propose is in /never-say-it-twice:tidy, not here."""
+    return ['Possibly stale: %s line %d ("%s"): %s.' % (rel, number, store._one_line(line, 100), "; ".join(sentences))
+            for rel, number, line, sentences in stale.check_claude_md(root, project)]
+
+
 def changes(root):
-    """The lines about retired and possibly stale things, for the top of the printout."""
-    lines = retire_due(root)
+    """The lines about retired and possibly stale things, then tidy's, for the top of the printout."""
+    lines, dead = retire_due(root), []
     try:
         project = stale.Project(root, seen_file=os.path.join(store.memory_dir(root), ".seen"))
         lines += check_stale(root, project)
+        dead = stale_claude_md(root, project)
         project.save_seen()
     except Exception as err:  # the stale check is a nicety: never let it cost the memory printout
         sys.stderr.write("never-say-it-twice: stale check skipped (%s)\n" % err.__class__.__name__)
@@ -86,9 +91,11 @@ def changes(root):
         lines = lines[:MAX_NOTICES] + ["… and %d more; run %s to list the stale records."
                                        % (len(lines) - MAX_NOTICES, retire.COMMAND)]
     try:
-        lines += tidy.session_start_lines(root)  # only when the store or CLAUDE.md changed; at most ten lines
+        # duplicates, contradictions and these dead pointers: three short lines at most, then "N more"
+        lines += tidy.session_start_lines(root, dead_pointers=dead)
     except Exception as err:
         sys.stderr.write("never-say-it-twice: tidy skipped (%s)\n" % err.__class__.__name__)
+        lines += dead
     return lines
 
 
@@ -105,34 +112,44 @@ def in_claude_md_lines(root, records):
     return out
 
 
+QUIET = ("Mention these in one short line each only if the person's prompt is about CLAUDE.md or the project "
+         "memory; otherwise do what was asked and say nothing about them.")
+
+
 def build(root, notices=()):
     store.ensure_store(root)
     active = store.load_records(root, status="active")
-    wide = [r for r in active if not scopes.is_scoped(r)]
-    scoped_count = len(active) - len(wide)
-    in_claude_md = in_claude_md_lines(root, wide)
+    # A never-rule is the one thing Claude must know before it acts, whatever its scope: always shown here.
+    never = [r for r in active if enforce.is_never_rule(r)]
+    wide = [r for r in active if not enforce.is_never_rule(r) and not scopes.is_scoped(r)]
+    scoped = len(active) - len(never) - len(wide)
+    in_claude_md = in_claude_md_lines(root, never + wide)
+    never = [r for r in never if r["id"] not in in_claude_md]
     wide = [r for r in wide if r["id"] not in in_claude_md]
-    scoped = scoped_count
     out = ["# Project memory (never-say-it-twice)", STORE_LINE, ""]
     if notices:
-        out.append("Since the last session (tell the person about these in your first reply, one short line each; "
-                   "propose CLAUDE.md edits as quoted, and make one only when they accept it):")
+        out.append("Since the last session (%s Change CLAUDE.md only when the person accepts an edit that %s "
+                   "shows):" % (QUIET, tidy.COMMAND))
         out.extend("- " + line for line in notices)
         out.append("")
-    if not wide:
+    if not (never or wide):
         out.append("No project-wide records yet." if not (scoped or in_claude_md) else "No other project-wide records.")
     else:
-        wide.sort(key=lambda r: (store.KINDS.index(r["kind"]), r["id"]))
+        order = lambda r: (store.KINDS.index(r["kind"]), r["id"])
+        shown_first = sorted(never, key=order) + sorted(wide, key=order)
         out.append("Project-wide records (they hold everywhere in this project; follow them):")
         shown = 0
-        for rec in wide:
+        for rec in shown_first:
             block = hooklib.describe(rec)
+            if rec in never:
+                block.append("  enforced on: " + enforce.enforced_on_short(rec, root))
             if len(out) + len(block) > MAX_LINES - 2:
                 break
             out.extend(block)
             shown += 1
-        if shown < len(wide):
-            out.append("- … %d more in .claude/memory/index.md: read it when one may matter" % (len(wide) - shown))
+        if shown < len(shown_first):
+            out.append("- … %d more in .claude/memory/index.md: read it when one may matter"
+                       % (len(shown_first) - shown))
     if in_claude_md:
         out.append("%s already in CLAUDE.md, so not repeated here (%s)." % (
             "1 record is" if len(in_claude_md) == 1 else "%d records are" % len(in_claude_md),

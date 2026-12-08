@@ -353,9 +353,28 @@ class ProposeTest(TidyCase):
                       self.propose("- Rebase before merging."))
 
 
+def _long_line(n):
+    """A rule line over 200 characters whose words no other such line shares."""
+    words = []
+    for k in range(40):
+        value, word = n * 100 + k, ""
+        for _ in range(4):
+            value, digit = divmod(value, 26)
+            word += "abcdefghijklmnopqrstuvwxyz"[digit]
+        words.append("q" + word)
+    return "- " + " ".join(words) + "."
+
+
+QUIET = ("Mention these in one short line each only if the person's prompt is about CLAUDE.md or the project memory; "
+         "otherwise do what was asked and say nothing about them.")
+
+
 class SessionStartTidyTest(TidyCase):
     def start(self):
         return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def tidy_lines(self, out):
+        return [l for l in out.splitlines() if l.startswith("- Tidy:")]
 
     def test_runs_when_the_store_changed_and_prints_findings_only(self):
         self.claude_md()
@@ -363,16 +382,48 @@ class SessionStartTidyTest(TidyCase):
         rec = self.decide("Use pnpm, not npm")
         out = self.start()
         self.assertIn('- Tidy: CLAUDE.md line 4 contradicts record %s "Use pnpm, not npm" (person, ' % rec["id"], out)
-        self.assertIn('Propose: replace "- Use yarn to install dependencies." with "- Use pnpm to install '
-                      'dependencies.".', out)
+        self.assertNotIn("Propose:", out)  # the proposal stays in /never-say-it-twice:tidy
+        self.assertIn(QUIET, out)
         self.assertNotIn("Tidy:", self.start())  # nothing changed since
 
-    def test_at_most_ten_lines(self):
+    def test_long_lines_are_one_line_and_never_a_list(self):
+        self.claude_md("# x\n\n- Never commit directly to main.\n"
+                       + "".join(_long_line(n) + "\n" for n in range(30))
+                       + "- Never commit directly to main.\n")
+        out = self.start()
+        lines = self.tidy_lines(out)
+        self.assertEqual(lines, [
+            "- Tidy: CLAUDE.md line 34 repeats line 3.",
+            "- Tidy: CLAUDE.md has 30 lines over 200 characters; run /never-say-it-twice:tidy to see them."], out)
+        self.assertEqual(len([l for l in out.splitlines() if "lines over 200 characters" in l]), 1)
+        self.assertNotIn("Propose:", out)
+        self.assertIn(QUIET, out)
+        self.assertNotIn("tell the person about these in your first reply", out)
+        # The full list stays in tidy.
+        report = self.report()
+        self.assertEqual(report.count("characters (over 200)"), 30)
+        self.assertIn("CLAUDE.md line 34 repeats line 3.", report)
+
+    def test_a_long_file_joins_the_long_lines_on_their_one_line(self):
+        short = ["- " + " ".join(_long_line(n)[2:].split()[:3]) + "." for n in range(1, 170)]
+        self.claude_md("# x\n\n" + _long_line(0) + "\n" + "".join(line + "\n" for line in short))
+        self.assertEqual(self.tidy_lines(self.start()), [
+            "- Tidy: CLAUDE.md has 1 line over 200 characters and is 172 lines long (over 150); run "
+            "/never-say-it-twice:tidy to see them."])
+
+    def test_at_most_three_lines_about_what_to_fix(self):
         self.claude_md("# x\n\n" + "".join("- Never commit file%d.txt to the repo, ever, please.\n" % (i % 2)
                                            for i in range(30)))
-        lines = [l for l in self.start().splitlines() if l.startswith("- Tidy:")]
-        self.assertEqual(len(lines), 10)
-        self.assertIn("more; run /never-say-it-twice:tidy", lines[-1])
+        lines = self.tidy_lines(self.start())
+        self.assertEqual(len(lines), 4)
+        self.assertRegex(lines[-1], r"^- Tidy: \d+ more; run /never-say-it-twice:tidy for all of them\.$")
+
+    def test_nothing_to_tidy_prints_no_tidy_line(self):
+        self.claude_md("# x\n\n- Use pnpm.\n- Indent with 2 spaces.\n")
+        self.decide("Prices are integer cents")
+        out = self.start()
+        self.assertNotIn("Tidy", out)
+        self.assertNotIn(QUIET, out)
 
 
 class ClaudeMdGuardTest(TidyCase):
