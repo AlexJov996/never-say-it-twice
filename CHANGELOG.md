@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.6.0
+
+Thirteen more findings from the lab project (F23 … F35), each with an end-to-end test in
+`solution/tests/test_hooks.py` (`test_f23` … `test_f35`); eleven are fixed and two are known limits. A never-line
+deleted from CLAUDE.md and later put back is enforced again (F23). After `git mv` the stale line names the file git
+renamed it to, not a look-alike (F24). On a turn that saves memory, `cat .env.dev`, `head`, `grep` and
+`source .env.dev` are refused like a Read of it (F26), and the line `remember.py` prints after a save is scrubbed
+like the record (F27). A tools pattern such as `Bash:pnpm db:push*` is shown for `pnpm run db:push` and
+`pnpm exec prisma db push` too (F28). A stray store with only `records/` is moved instead of "stray store check
+skipped" (F29). A CLAUDE.md line that contradicts what the project memory says ("Install with pnpm, not bun" against
+"We use bun to install, not pnpm") is refused with the record quoted (F30). A rule about a folder that does not
+exist yet says "enforced once public/photos/admin exists" instead of "names no command or path" (F32). Two records
+that differ only in how "č" was typed are one record (F33). "Never edit folder-1 by hand" no longer replaces
+"Never edit folder-2 by hand", nor "the home page" "the about page"; a swap of values (2 / 4 spaces, tabs / spaces,
+npm / pnpm, always / never) still does (F34). A blocking rule is no longer lifted by `remember.py --supersedes`: the
+new record waits beside it until the person runs unblock (F35). Still limits, with their tests marked as expected
+failures: a path-scoped record is not shown for `cat` through Bash (F25), and `git push --mirror` under a
+force-push block gets the rule as context, not a deny (F31).
+
 ## 1.5.0
 
 Twenty-two findings from trying the plugin on a real project, each fixed and each with an end-to-end test in

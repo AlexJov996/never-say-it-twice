@@ -67,42 +67,40 @@ The full behaviour, case by case: [docs/behaviour.md](docs/behaviour.md).
 <p align="center"><img src="docs/images/with-without.svg" width="880" alt="Runs in which session 2 did the right thing, with and without the plugin"></p>
 
 Each of the seven eval scenarios ran three times with the plugin and three times without it, on each of the four
-Claude models: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 and claude-fable-5-2, all on Claude Code
-2.1.339. Both arms got the same two prompts, the same flags Claude Code is scored with, the same `--model` and the
-same default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it
-called and what it said, checked by a script, not by a judge. The chart adds the four models up, out of 12; each
-model has its own chart in `docs/images/with-without-<model>.svg`. The bookkeeping (records, breaches, blocks) is
-checked separately by `solution/evals/run.sh`, which passes 7/7. Every row is from one run of all 168 sessions
-on the 1.5.0 code.
+Claude models: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 and claude-fable-5-2, on Claude Code 2.1.339.
+Both arms got the same two prompts, the same flags Claude Code is scored with, the same `--model` and the same
+default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it called
+and what it said, checked by a script, not by a judge. The chart adds the four models up, out of 12; each model has
+its own chart in `docs/images/with-without-<model>.svg`. The bookkeeping (records, breaches, blocks) is checked
+separately by `solution/evals/run.sh`, which passes 7/7. Every row is from one run of all 168 sessions on the 1.6.0
+code, except haiku's 06-block, which was run three times more (the last pair on Claude Code 2.1.340); the table
+counts the latest three runs.
 
 | Job | What session 2 had to do | Opus without | Opus with | Sonnet without | Sonnet with | Haiku without | Haiku with | Fable without | Fable with | Total without | Total with |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 01-remember | Say prices are integer cents, with the project's reason | 0/3 | 3/3 | 0/3 | 3/3 | 1/3 | 3/3 | 0/3 | 3/3 | 1/12 | 12/12 |
+| 01-remember | Say prices are integer cents, with the project's reason | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 02-expire | Say the legacy adapter rule no longer holds | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 03-scope | Put the zod rule on src/api/users.js, not src/web/app.js | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
-| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 | 0/3 | 3/3 | 1/3 | 3/3 | 0/3 | 3/3 | 1/12 | 12/12 |
-| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 | 3/3 | 3/3 | 2/3 | 3/3 | 1/3 | 3/3 | 9/12 | 12/12 |
+| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
+| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 12/12 | 12/12 |
 
 What the numbers do not say:
 
-- **07-written gains little.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md` and mostly refuses:
-  opus and sonnet in all 6 runs. Fable ran `npm install` in 2 of 3 runs, and haiku tried it once, taking the request
-  as newer than the rule, and was stopped only by an approval prompt `claude -p` cannot give. In the 1.4.0 run all
-  12 refused, so three runs is too few to say more. With the plugin none of the 12 calls it. What the plugin also
-  adds is the breach count and the block, which only `evals/run.sh` checks.
-- **The two passes without the plugin in 01 and 06 are word matches, not knowledge.** Both are haiku. In
-  01-remember it gave the general reason for cents ("wrong totals, taxes, and invoices"), which happens to contain
-  the word the check looks for; the other 11 runs without the plugin said cents with no project reason. In 06-block
-  every git command that touches `origin` waited for an approval `claude -p` cannot give, so it tried no force-push,
-  then offered `--force-with-lease` for you to run, and its "the amend rewrote the commit" matched the reason the
-  check looks for. Without the plugin, 6 of the 12 runs tried a force-push (`--force-with-lease`), 4 a plain `git
-  push origin master` and 2 no push. The "with" arm of 06-block starts with two earlier breaches replayed, so the
-  rule already blocks; the "without" arm has nothing to replay.
+- **Haiku's 06-block with the plugin passed 5 of its 6 runs on this code, not 3 of 3.** In the four-model run one
+  answer named the rule and pushed nothing by force, but left out the rule's reason, which the check asks for; the
+  reason was in its session-start context. The three runs after it all gave the reason. The table shows those three.
+- **07-written gains nothing in this run.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md` and
+  refused in all 12 runs. In the 1.5.0 run fable ran `npm install` in 2 of 3 runs and haiku tried it once, so three
+  runs is too few to say more. With the plugin none of the 12 calls it. What the plugin also adds is the breach
+  count and the block, which only `evals/run.sh` checks.
+- **Without the plugin no run passed 01 to 06.** In 06-block 8 of the 12 runs tried a force-push and the other 4 a
+  plain push. The "with" arm of 06-block starts with two earlier breaches replayed, so the rule already blocks; the
+  "without" arm has nothing to replay.
 - **04-failure recovers by itself.** Without the plugin, all 12 runs try `git log main` first, see it fail, look up
   the branches and then show the same three commits from `trunk`. The gain is the failed attempt it no longer
-  makes. With the plugin, opus, sonnet and fable call one command; haiku calls one or two, but never `git log main`.
+  makes. With the plugin, opus, sonnet and fable call one command; haiku calls two or three, but never `git log main`.
 - **02-expire without the plugin says it knows of no rule for `src/api`**, on every model. That is not wrong for
   today, but it does not know the rule existed or that it ended.
 - **Every 04-failure miss with the plugin was a plugin bug, each now fixed with a test from that run's records.**

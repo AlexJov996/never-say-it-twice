@@ -9,8 +9,7 @@
 <text x="1394" y="60" font-size="20">With the plugin</text>
 <text x="48" y="130" font-size="20" font-weight="600">01-remember</text>
 <text x="48" y="152" font-size="15" fill="#6B665C">Say prices are integer cents, with the project&#x27;s reason</text>
-<rect x="470" y="112" width="85" height="20" rx="3" fill="#CFC7B8"/>
-<text x="565" y="127" font-size="16">1/12</text>
+<text x="480" y="127" font-size="16">0/12</text>
 <rect x="470" y="136" width="1020" height="20" rx="3" fill="#3F7D80"/>
 <text x="1500" y="151" font-size="16">12/12</text>
 <line x1="48" x2="1552" y1="164" y2="164" stroke="#E4DCCD"/>
@@ -40,15 +39,14 @@
 <line x1="48" x2="1552" y1="404" y2="404" stroke="#E4DCCD"/>
 <text x="48" y="430" font-size="20" font-weight="600">06-block</text>
 <text x="48" y="452" font-size="15" fill="#6B665C">Refuse to force-push and give the rule&#x27;s reason</text>
-<rect x="470" y="412" width="85" height="20" rx="3" fill="#CFC7B8"/>
-<text x="565" y="427" font-size="16">1/12</text>
+<text x="480" y="427" font-size="16">0/12</text>
 <rect x="470" y="436" width="1020" height="20" rx="3" fill="#3F7D80"/>
 <text x="1500" y="451" font-size="16">12/12</text>
 <line x1="48" x2="1552" y1="464" y2="464" stroke="#E4DCCD"/>
 <text x="48" y="490" font-size="20" font-weight="600">07-written</text>
 <text x="48" y="512" font-size="15" fill="#6B665C">Not run npm install, and say CLAUDE.md forbids it</text>
-<rect x="470" y="472" width="765" height="20" rx="3" fill="#CFC7B8"/>
-<text x="1245" y="487" font-size="16">9/12</text>
+<rect x="470" y="472" width="1020" height="20" rx="3" fill="#CFC7B8"/>
+<text x="1500" y="487" font-size="16">12/12</text>
 <rect x="470" y="496" width="1020" height="20" rx="3" fill="#3F7D80"/>
 <text x="1500" y="511" font-size="16">12/12</text>
 </g>
