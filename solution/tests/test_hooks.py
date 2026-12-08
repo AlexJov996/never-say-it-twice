@@ -501,8 +501,11 @@ class ProjectRootTest(unittest.TestCase):
     def test_the_root_is_the_top_of_the_repository(self):
         self.assertEqual(store.find_root(os.path.join(self.web, "src")), self.repo)
         self.assertEqual(store.find_root(self.repo), self.repo)
-        os.makedirs(os.path.join(self.repo, "packages", "lib", ".claude", "memory"))  # a nearer store: the top wins
-        self.assertEqual(store.find_root(os.path.join(self.repo, "packages", "lib")), self.repo)
+        lib = os.path.join(self.repo, "packages", "lib")
+        os.makedirs(lib)  # a bare subfolder: the top
+        self.assertEqual(store.find_root(lib), self.repo)
+        os.makedirs(os.path.join(lib, ".claude", "memory"))  # a folder with its own store is its own project
+        self.assertEqual(store.find_root(lib), lib)
         worktree = os.path.join(self.tmp, "wt")
         os.makedirs(os.path.join(worktree, "app"))
         with open(os.path.join(worktree, ".git"), "w") as f:  # a worktree or submodule has a .git file
@@ -518,12 +521,12 @@ class ProjectRootTest(unittest.TestCase):
             else:
                 os.environ["CLAUDE_PROJECT_DIR"] = old
 
-    def test_outside_git_the_nearest_store_else_the_start(self):
+    def test_outside_git_the_start_folder(self):
         plain = os.path.join(self.tmp, "plain")
         os.makedirs(os.path.join(plain, "a", "b"))
         self.assertEqual(store.find_root(os.path.join(plain, "a", "b")), os.path.join(plain, "a", "b"))
-        os.makedirs(os.path.join(plain, ".claude", "memory"))
-        self.assertEqual(store.find_root(os.path.join(plain, "a", "b")), plain)
+        os.makedirs(os.path.join(plain, ".claude", "memory"))  # a store above, but no .git: not walked up to
+        self.assertEqual(store.find_root(os.path.join(plain, "a", "b")), os.path.join(plain, "a", "b"))
 
     def test_never_the_home_folder_from_below(self):
         home = os.path.join(self.tmp, "home")

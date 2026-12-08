@@ -102,11 +102,13 @@ Everything is written inside the project you use it in, never inside the plugin:
 <project>/.claude/rules/<id>.md   a native Claude Code rule for each active record scoped to paths
 ```
 
-`<project>` is the top of the git repository, whichever folder of it Claude was started in, so a session started
-in `web/` and one started at the top share one store. Outside git it is the nearest folder above that already has
-a store, else the folder Claude was started in; never your home folder from below. A store an older version left in
-a subfolder is moved to the top at the next session start, its paths made relative to the top (`src/**` becomes
-`web/src/**`); both logs say so.
+`<project>` is the folder Claude was started in when that folder is plainly a project: it holds `.git`, `.claude/`
+or `CLAUDE.md`. So a project with no `.git` of its own that sits inside another checkout keeps its own store. A
+folder with none of those is a subfolder: `<project>` is then the top of its git repository (the nearest folder
+above with `.git`), so a session started in `web/` and one started at the top share one store. With no git above,
+it is the folder Claude was started in. Your home folder and `/` are never taken from below. A store an older
+version left in a subfolder is moved to the top at the next session start, its paths made relative to the top
+(`src/**` becomes `web/src/**`); both logs say so.
 
 A record holds `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`, `source` (who:
 person | claude | tool-output, never a name; when; session; the exact words said), `applies` (paths, tasks,

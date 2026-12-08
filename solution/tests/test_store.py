@@ -306,5 +306,37 @@ class ImpliedTasksTest(unittest.TestCase):
                 self.assertEqual(store.add_record(self.root, rec)[0]["applies"]["tasks"], want)
 
 
+class FindRootTest(unittest.TestCase):
+    """The folder Claude was started in is the project when it plainly is one; only a bare subfolder walks up."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="nsit-find-root-"))
+        self.outer = os.path.join(self.tmp, "outer")
+        os.makedirs(os.path.join(self.outer, ".git"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def touch(self, *parts):
+        os.makedirs(os.path.join(self.tmp, *parts[:-1]), exist_ok=True)
+        with open(os.path.join(self.tmp, *parts), "w", encoding="utf-8") as f:
+            f.write("# A project\n")
+
+    def test_a_project_without_git_inside_another_checkout_is_its_own_root(self):
+        self.touch("outer", "scenarios", "job1", "project", "CLAUDE.md")
+        project = os.path.join(self.outer, "scenarios", "job1", "project")
+        self.assertEqual(store.find_root(project), project)
+
+    def test_a_subfolder_with_no_project_marker_resolves_to_the_repository_top(self):
+        sub = os.path.join(self.outer, "web", "src")
+        os.makedirs(sub)
+        self.assertEqual(store.find_root(sub), self.outer)
+
+    def test_a_plain_folder_with_claude_md_and_no_git_is_its_own_root(self):
+        self.touch("plain", "CLAUDE.md")
+        plain = os.path.join(self.tmp, "plain")
+        self.assertEqual(store.find_root(plain), plain)
+
+
 if __name__ == "__main__":
     unittest.main()

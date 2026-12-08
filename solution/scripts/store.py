@@ -76,26 +76,26 @@ def project_root(hook_input=None):
     return find_root(start_folder(hook_input))
 
 
+_PROJECT_MARKERS = (".git", ".claude", "CLAUDE.md")
+
+
 def find_root(start):
-    """The top of the git repository start is in (the nearest folder at or above it with .git, a folder or, in a
-    worktree or submodule, a file). Outside git, the nearest folder at or above start that already has
-    .claude/memory/, else start itself. The home folder and / are never taken from below: a dotfiles repository
-    in ~ would make ~/.claude, Claude Code's own folder, the store of every project under it."""
+    """The folder Claude was started in, when it is plainly a project: it holds .git (a folder or, in a worktree
+    or submodule, a file), .claude/ or CLAUDE.md (and so .claude/memory/ too). A project with no .git that sits
+    inside another checkout, like a scenario folder, keeps its own store. A start folder with none of those is a
+    subfolder: it walks up to the nearest folder with .git, the top of its repository, else stays where it is.
+    The home folder and / are never taken from below: a dotfiles repository in ~ would make ~/.claude, Claude
+    Code's own folder, the store of every project under it."""
     start = os.path.abspath(start)
+    if any(os.path.exists(os.path.join(start, m)) for m in _PROJECT_MARKERS):
+        return start
     home = os.path.realpath(os.path.expanduser("~"))
-    folder, nearest_store = start, None
-    while True:
-        if folder != start and (os.path.realpath(folder) == home or os.path.dirname(folder) == folder):
-            break
+    folder = os.path.dirname(start)
+    while folder != os.path.dirname(folder) and os.path.realpath(folder) != home:
         if os.path.exists(os.path.join(folder, ".git")):
             return folder
-        if nearest_store is None and os.path.isdir(memory_dir(folder)):
-            nearest_store = folder
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    return nearest_store or start
+        folder = os.path.dirname(folder)
+    return start
 
 
 def memory_dir(root):
