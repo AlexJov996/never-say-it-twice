@@ -1,0 +1,150 @@
+"""Never-rules the person wrote by hand in CLAUDE.md, .claude/CLAUDE.md or .claude/rules/*.md, enforced like any
+never-rule record. Session start imports each one (sync) as a record, so a breach of it is counted and the second
+one blocks.
+
+    files(root)       [(relative name, [lines])] of the files the person writes rules in
+    candidates(root)  the rule lines that forbid a command or a change to a path the plugin can match
+    sync(root)        import the new lines, retire the records of lines changed or removed; notice lines
+
+A line is imported when it forbids (tidy.polarity is "-") and names what to match: a command (enforce.implied_commands:
+"Never run `npm install`") or a path in the project after an edit verb (enforce.implied_paths: "Don't edit anything
+in `src/generated/`"). "Never commit .env" names neither, so it is left alone: under-matching is safe, over-blocking
+is not. A rules file scoped to paths (frontmatter paths:) is left out too: its rule holds only there.
+
+The record's id is store.WRITTEN_PREFIX and a hash of the line as written, so a line is imported once, whatever
+happens to its record later (superseded, unblocked, retired by hand). When the line is changed or removed, its
+record is retired with that reason. A line a record already states (tidy.relation "duplicate") imports nothing.
+The records keep applies empty: what they forbid is read from their what at each call, as for any never-rule saved
+without applies, and session_start.in_claude_md_lines leaves them out of the printout, as CLAUDE.md already says them.
+"""
+import hashlib
+import os
+import re
+import time
+
+import enforce
+import store
+import tidy
+
+# What a rule about a path must say is done to it: "Don't edit src/generated/", "Never touch migrations/".
+_EDIT_VERB = re.compile(r"\b(?:edit|edits|editing|hand-edit|change|changes|changing|modify|modifying|touch|touching|"
+                        r"write|writing|overwrite|overwriting|delete|deleting|remove|removing|rename|renaming|move|"
+                        r"moving|update|updating|create|creating|add|adding|alter|altering|read|reading|open|"
+                        r"opening)\b", re.I)
+_PATHS_KEY = re.compile(r"^\s*paths\s*:")
+
+
+def _rules_files(root):
+    folder = store.rules_dir(root)
+    out = []
+    for top, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(names):
+            if name.endswith(".md") and not name.startswith("."):
+                out.append(os.path.relpath(os.path.join(top, name), root).replace(os.sep, "/"))
+    return out
+
+
+def _person_rules_file(root, rel):
+    """[lines] of a .claude/rules file the person wrote and that holds everywhere, its frontmatter blanked (so line
+    numbers stay right); None for a file this plugin wrote, one scoped to paths, or one that can't be read."""
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    if "<!-- written by never-say-it-twice" in text:
+        return None
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        if end is not None:
+            if any(_PATHS_KEY.match(l) for l in lines[1:end]):
+                return None
+            lines = [""] * (end + 1) + lines[end + 1:]
+    return lines
+
+
+def files(root):
+    """[(relative name, [lines])]: CLAUDE.md, .claude/CLAUDE.md, then the person's .claude/rules/*.md files."""
+    out = list(tidy.claude_md_files(root))
+    for rel in _rules_files(root):
+        lines = _person_rules_file(root, rel)
+        if lines is not None:
+            out.append((rel, lines))
+    return out
+
+
+def _probe(body):
+    return {"what": body, "applies": {"paths": [], "tasks": [], "tools": []}}
+
+
+def enforceable(body, root):
+    """True when the rule line body forbids a command or a change to a path in the project."""
+    probe = _probe(body)
+    if enforce.implied_commands(probe):
+        return True
+    forbidden = enforce._forbidden_part(probe)
+    return bool(forbidden and _EDIT_VERB.search(forbidden[1]) and enforce.implied_paths(probe, root))
+
+
+def candidates(root):
+    return [line for rel, lines in files(root) for line in tidy.rule_lines(rel, lines)
+            if tidy.polarity(line.body) == "-" and enforceable(line.body, root)]
+
+
+def record_id(text):
+    return store.WRITTEN_PREFIX + hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def where(line):
+    return "%s line %d" % (line.file, line.number)
+
+
+def _written_where(rec):
+    """ "CLAUDE.md line 3" from an imported record's why."""
+    m = re.match(r"^written in (.+)$", rec["why"])
+    return m.group(1) if m else "its line"
+
+
+def _when(root, line):
+    """When the line was written: its commit time from git blame, else now."""
+    seconds = tidy._line_time(root, line)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds)) if seconds else store.now_utc()
+
+
+def sync(root):
+    """Import the never-lines not imported yet, keep each imported record's line number right, and retire the
+    records whose line was changed or removed. Returns notice lines for session start."""
+    store.ensure_store(root)
+    lines = candidates(root)
+    present = {}
+    for line in lines:
+        present.setdefault(record_id(line.text), line)
+    notices = []
+    for rec in store.load_records(root, status="active"):
+        if rec["id"].startswith(store.WRITTEN_PREFIX) and rec["id"] not in present:
+            reason = "%s was changed or removed" % _written_where(rec)
+            store.retire(root, rec["id"], reason)
+            notices.append('Retired %s ("%s"): %s.' % (rec["id"], store._one_line(rec["what"], 80), reason))
+    records = {r["id"]: r for r in store.load_records(root)}
+    active = [r for r in records.values() if r["status"] == "active"]
+    imported = []
+    for rec_id, line in present.items():
+        rec = records.get(rec_id)
+        if rec is not None:  # imported before: once only
+            if rec["status"] == "active" and rec["why"] != "written in " + where(line):
+                store.update_field(root, rec_id, "why", "written in " + where(line))
+            continue
+        if any(tidy.relation(line.body, r["what"]) == "duplicate" for r in active):
+            continue
+        rec = store.new_record("rule", line.body, why="written in " + where(line), who="person",
+                               said=line.text.strip(), when=_when(root, line), rec_id=rec_id)
+        rec = store.import_record(root, rec, "from " + where(line))
+        active.append(rec)
+        imported.append(line)
+    if imported:
+        notices.append("Now enforced: %s (%s). The plugin counts each breach, and blocks from the second one."
+                       % ("; ".join('%s "%s"' % (where(l), store._one_line(l.body, 60)) for l in imported),
+                          "never-lines written by hand"))
+    return notices

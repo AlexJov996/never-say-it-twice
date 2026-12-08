@@ -110,6 +110,132 @@ class SessionStartTest(HookCase):
         self.assertNotIn(rec["id"], self.hook("session_start.py"))
 
 
+NPM_LINE = "- Never run `npm install`"
+GENERATED_LINE = "- Don't edit anything in `src/generated/`"
+
+
+class WrittenNeverRulesTest(HookCase):
+    """A never-rule the person wrote by hand in CLAUDE.md is enforced like a record: session start imports it."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("CLAUDE.md", "# Project\n\n%s\n%s\n- Keep functions short.\n" % (NPM_LINE, GENERATED_LINE))
+        self.write("src/generated/a.ts", "export {}\n")
+        self.write("src/main.ts", "export {}\n")
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def start(self):
+        return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def call(self, script, event, tool, tool_input):
+        proc = run_hook(script, {"session_id": SESSION, "cwd": self.root, "hook_event_name": event,
+                                 "tool_name": tool, "tool_input": tool_input, "tool_response": {}}, self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return json.loads(proc.stdout)["hookSpecificOutput"] if proc.stdout.strip() else {}
+
+    def imported(self, status="active"):
+        """{the line as written: record} for the records imported from what the person wrote."""
+        return {r["source"]["said"]: r for r in store.load_records(self.root, status=status)
+                if r["source"]["said"] in (NPM_LINE, GENERATED_LINE, "- Never run `git stash`")}
+
+    def test_session_start_imports_each_never_line_as_a_rule_record(self):
+        import enforce
+        out = self.start()
+        records = self.imported()
+        self.assertEqual(sorted(records), sorted([NPM_LINE, GENERATED_LINE]))
+        npm, generated = records[NPM_LINE], records[GENERATED_LINE]
+        for rec, number in ((npm, 3), (generated, 4)):
+            self.assertEqual((rec["kind"], rec["source"]["who"], rec["enforce"], rec["breaches"]),
+                             ("rule", "person", "remind", 0))
+            self.assertIn("CLAUDE.md line %d" % number, rec["why"])
+            self.assertEqual(rec["applies"], {"paths": [], "tasks": [], "tools": []})
+        self.assertEqual(enforce.implied_commands(npm), ["npm install"])
+        self.assertEqual(enforce.implied_paths(generated, self.root), ["src/generated/**"])
+        self.assertEqual(len(store.load_records(self.root, status="active")), 2)  # "Keep functions short" forbids nothing
+        # CLAUDE.md already says them: not printed a second time.
+        self.assertNotIn("Project-wide records", out)
+        self.assertNotIn("Never run `npm install`", out.split("Since the last session")[0])
+
+    def test_a_committed_line_keeps_the_time_git_blame_gives_it(self):
+        env = dict(os.environ, GIT_AUTHOR_DATE="2025-03-04T05:06:07Z", GIT_COMMITTER_DATE="2025-03-04T05:06:07Z",
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@example.invalid")
+        for args in (["init", "-q"], ["add", "CLAUDE.md"], ["commit", "-q", "-m", "rules"]):
+            subprocess.run(["git"] + args, cwd=self.root, env=env, check=True, capture_output=True)
+        self.start()
+        self.assertEqual(self.imported()[NPM_LINE]["source"]["when"], "2025-03-04T05:06:07Z")
+
+    def test_breaking_it_twice_blocks_and_the_denial_quotes_the_line(self):
+        self.start()
+        npm = {"command": "npm install"}
+        self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", npm).get("permissionDecision"), "deny")
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Bash", npm)["additionalContext"])
+        self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", npm).get("permissionDecision"), "deny")
+        self.call("post_tool_use.py", "PostToolUse", "Bash", npm)
+        rec = self.imported()[NPM_LINE]
+        self.assertEqual((rec["breaches"], rec["enforce"]), (2, "block"))
+        denied = self.call("pre_tool_use.py", "PreToolUse", "Bash", npm)
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertIn("CLAUDE.md line 3", denied["permissionDecisionReason"])
+        self.assertIn(NPM_LINE, denied["permissionDecisionReason"])
+        # Another command is not this rule.
+        self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", {"command": "npm test"})
+                            .get("permissionDecision"), "deny")
+
+    def test_an_edit_in_the_named_folder_is_a_breach(self):
+        self.start()
+        edit = {"file_path": os.path.join(self.root, "src", "generated", "a.ts"), "old_string": "{}",
+                "new_string": "{ }"}
+        note = self.call("post_tool_use.py", "PostToolUse", "Edit", edit)["additionalContext"]
+        self.assertIn("Breach 1 of 2", note)
+        self.assertEqual(self.imported()[GENERATED_LINE]["breaches"], 1)
+        elsewhere = dict(edit, file_path=os.path.join(self.root, "src", "main.ts"))
+        self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Edit", elsewhere), {})
+        self.assertEqual(self.imported()[GENERATED_LINE]["breaches"], 1)
+
+    def test_a_second_session_start_imports_nothing_new(self):
+        self.start()
+        first = sorted(r["id"] for r in store.load_records(self.root))
+        self.assertEqual(len(first), 2)
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.start()
+        self.assertEqual(sorted(r["id"] for r in store.load_records(self.root)), first)
+        self.assertEqual(read(os.path.join(store.memory_dir(self.root), "log.md")), log)
+
+    def test_a_changed_or_removed_line_retires_its_record(self):
+        self.start()
+        ids = {said: rec["id"] for said, rec in self.imported().items()}
+        self.write("CLAUDE.md", "# Project\n\n- Never run `npm install` without --frozen-lockfile... rewritten\n"
+                                "- Keep functions short.\n")
+        self.start()
+        retired = self.imported(status="retired")
+        self.assertEqual(sorted(r["id"] for r in retired.values()), sorted(ids.values()))
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.assertIn("retired %s: CLAUDE.md line 3 was changed or removed" % ids[NPM_LINE], log)
+
+    def test_a_record_that_already_says_it_imports_nothing(self):
+        mine = self.add("Never run `npm install`", kind="rule", why="the lockfile is pnpm's")
+        self.start()
+        self.assertEqual(sorted(self.imported()), [GENERATED_LINE])
+        self.assertEqual(store.get_record(self.root, mine["id"])["status"], "active")
+
+    def test_a_line_in_a_rules_file_is_imported_but_not_one_scoped_to_paths(self):
+        self.write(".claude/rules/tooling.md", "# Tooling\n\n- Never run `git stash`\n")
+        self.write(".claude/rules/web.md", '---\npaths:\n  - "web/**"\n---\n\n- Never run `yarn build`\n')
+        self.start()
+        records = self.imported()
+        self.assertIn("- Never run `git stash`", records)
+        self.assertIn(".claude/rules/tooling.md line 3", records["- Never run `git stash`"]["why"])
+        self.assertFalse(any("yarn" in r["what"] for r in store.load_records(self.root)))
+
+
 class PromptSubmitTest(HookCase):
     def test_says_a_decision_in_another_language_is_a_decision(self):
         out = self.hook("prompt_submit.py", {"prompt": SERBIAN})

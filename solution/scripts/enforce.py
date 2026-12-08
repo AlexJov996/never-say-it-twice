@@ -299,9 +299,12 @@ def deny_reason(records):
     for rec in records:
         src = rec["source"]
         text = 'never-say-it-twice blocked this: it breaks the project rule %s: "%s".' % (rec["id"], rec["what"])
-        if rec["why"]:
+        written_in = re.match(r"^written in (.+)$", rec["why"]) if rec["id"].startswith(store.WRITTEN_PREFIX) else None
+        if written_in:  # a never-line the person wrote in CLAUDE.md (written.py): quote it where it stands
+            text += ' The person wrote it in %s: "%s".' % (written_in.group(1), store._one_line(src["said"], 300))
+        elif rec["why"]:
             text += " Why: %s." % rec["why"].rstrip(".")
-        if src["said"]:
+        if src["said"] and not written_in:
             text += ' Said by the %s on %s: "%s".' % (src["who"], src["when"][:10] or "an earlier day",
                                                        store._one_line(src["said"], 300))
         if rec["breaches"]:

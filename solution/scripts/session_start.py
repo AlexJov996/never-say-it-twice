@@ -21,6 +21,7 @@ import scopes  # noqa: E402
 import stale  # noqa: E402
 import store  # noqa: E402
 import tidy  # noqa: E402
+import written  # noqa: E402
 
 MAX_LINES = 60
 MAX_NOTICES = 8
@@ -49,8 +50,8 @@ def check_stale(root, project):
     references are all back is made active again. One line per finding."""
     lines = []
     for rec in store.load_records(root):
-        if rec["status"] not in ("active", "stale"):
-            continue
+        if rec["status"] not in ("active", "stale") or rec["id"].startswith(store.WRITTEN_PREFIX):
+            continue  # an imported never-line: its CLAUDE.md line is checked below
         gone = retire.missing_for(root, rec, project)
         if not gone:
             if rec["status"] == "stale" and rec["id"] in store.logged_ids(root, "stale"):
@@ -92,13 +93,14 @@ def changes(root):
 
 
 def in_claude_md_lines(root, records):
-    """{record id: CLAUDE.md line number} for project-wide records that CLAUDE.md already states."""
+    """{record id: "line 3"} ("<file> line 3" for a file other than CLAUDE.md) for project-wide records that CLAUDE.md (or a .claude/rules file that holds
+    everywhere) already states, the never-lines imported from there among them."""
     out = {}
-    lines = [line for rel, text in tidy.claude_md_files(root) for line in tidy.rule_lines(rel, text)]
+    lines = [line for rel, text in written.files(root) for line in tidy.rule_lines(rel, text)]
     for rec in records:
         for line in lines:
             if tidy.relation(line.body, rec["what"]) == "duplicate":
-                out[rec["id"]] = line.number
+                out[rec["id"]] = ("line %d" % line.number) if line.file == "CLAUDE.md" else written.where(line)
                 break
     return out
 
@@ -134,7 +136,7 @@ def build(root, notices=()):
     if in_claude_md:
         out.append("%s already in CLAUDE.md, so not repeated here (%s)." % (
             "1 record is" if len(in_claude_md) == 1 else "%d records are" % len(in_claude_md),
-            ", ".join("%s: line %d" % pair for pair in sorted(in_claude_md.items()))))
+            ", ".join("%s: %s" % pair for pair in sorted(in_claude_md.items()))))
     if scoped:
         out.append("")
         out.append("%d more %s only to certain folders, tasks or commands; the plugin shows each one when it "
@@ -152,7 +154,12 @@ def main(hook_input):
     except Exception as err:  # moving old records is a repair: never let it cost the memory printout
         moved = []
         sys.stderr.write("never-say-it-twice: stray store check skipped (%s)\n" % err.__class__.__name__)
-    out = build(root, moved + changes(root))
+    try:
+        imported = written.sync(root)
+    except Exception as err:  # enforcing CLAUDE.md lines is a nicety: never let it cost the memory printout
+        imported = []
+        sys.stderr.write("never-say-it-twice: CLAUDE.md never-lines skipped (%s)\n" % err.__class__.__name__)
+    out = build(root, moved + imported + changes(root))
     start = store.start_folder(hook_input)
     if start != root:
         out = out.replace(STORE_LINE, STORE_LINE + " The project's top is %s (you were started in %s/): the store and "

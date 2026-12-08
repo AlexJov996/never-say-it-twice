@@ -65,6 +65,16 @@ when it does, `remember` says what breaches are counted on. Options are no way a
 `git -C . stash list`, `git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all
 `git stash`, while `git log stash` is not.
 
+A "never" line you wrote yourself in CLAUDE.md, `.claude/CLAUDE.md` or a `.claude/rules/*.md` file is enforced
+too. At session start each one that names a command ("Never run `npm install`") or a change to a path in the
+project ("Don't edit anything in `src/generated/`") becomes a rule record with your line as written and the time
+git blame gives it. The record's id is a hash of the line, so each line is imported once. Breaches are counted and
+the second one blocks, as for any other rule. A blocked call quotes the line and its line number. When you change
+or remove the line, its record is retired with that reason. A line that a record already states is not imported,
+and the session start doesn't print imported rules again, because CLAUDE.md already says them. Lines the plugin
+can't match ("Never commit .env") are not imported. Neither are rules files scoped to `paths:`, since those hold
+only there.
+
 ## Install
 
 From GitHub:

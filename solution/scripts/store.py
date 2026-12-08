@@ -30,6 +30,9 @@ STATUSES = ("active", "retired", "superseded", "stale")
 WHO = ("person", "claude", "tool-output")
 ENFORCE = ("remind", "block")
 _ID_PREFIX = {"decision": "dec", "rule": "rule", "fact": "fact", "failure": "fail", "preference": "pref"}
+# The ids of rules imported from a never-line the person wrote in CLAUDE.md or .claude/rules/ (written.py): this
+# prefix and a hash of the line.
+WRITTEN_PREFIX = "rule-md-"
 
 # Every field of a record, in the order it is written. Dotted names are nested under source: and applies:.
 FIELDS = (
@@ -680,6 +683,17 @@ def add_record(root, rec, supersedes=None):
         _supersede(root, rec, olds, "added")
         rebuild_index(root)
         return rec, (olds[0] if olds else None)
+
+
+def import_record(root, rec, note=""):
+    """Store a record imported from a line the person wrote (written.py). Unlike add_record it supersedes nothing:
+    the line stands beside the records, as it stands in CLAUDE.md. Returns the record as written."""
+    with _locked(root):
+        ensure_store(root)
+        rec = write_record(root, rec)
+        append_log(root, "added", rec["id"], "%s: %s%s" % (rec["kind"], rec["what"], (" (%s)" % note) if note else ""))
+        rebuild_index(root)
+        return rec
 
 
 def _supersede(root, rec, olds, event):
