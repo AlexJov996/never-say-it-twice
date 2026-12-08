@@ -478,5 +478,113 @@ class DecisionsTest(unittest.TestCase):
                 self.assertEqual(decisions.find_decisions(text), [])
 
 
+
+class ProjectRootTest(unittest.TestCase):
+    """One store per repository, whichever folder of it Claude was started in."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="nsit-root-"))
+        self.repo = os.path.join(self.tmp, "repo")
+        self.web = os.path.join(self.repo, "web")
+        os.makedirs(os.path.join(self.repo, ".git"))
+        os.makedirs(os.path.join(self.web, "src"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def start(self, folder, source="startup"):
+        proc = run_hook("session_start.py", {"session_id": SESSION, "cwd": folder, "source": source}, folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stdout
+
+    def test_the_root_is_the_top_of_the_repository(self):
+        self.assertEqual(store.find_root(os.path.join(self.web, "src")), self.repo)
+        self.assertEqual(store.find_root(self.repo), self.repo)
+        os.makedirs(os.path.join(self.repo, "packages", "lib", ".claude", "memory"))  # a nearer store: the top wins
+        self.assertEqual(store.find_root(os.path.join(self.repo, "packages", "lib")), self.repo)
+        worktree = os.path.join(self.tmp, "wt")
+        os.makedirs(os.path.join(worktree, "app"))
+        with open(os.path.join(worktree, ".git"), "w") as f:  # a worktree or submodule has a .git file
+            f.write("gitdir: ../repo/.git/worktrees/wt\n")
+        self.assertEqual(store.find_root(os.path.join(worktree, "app")), worktree)
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = self.web
+        try:
+            self.assertEqual(store.project_root({"cwd": self.web}), self.repo)
+        finally:
+            if old is None:
+                del os.environ["CLAUDE_PROJECT_DIR"]
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+
+    def test_outside_git_the_nearest_store_else_the_start(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(os.path.join(plain, "a", "b"))
+        self.assertEqual(store.find_root(os.path.join(plain, "a", "b")), os.path.join(plain, "a", "b"))
+        os.makedirs(os.path.join(plain, ".claude", "memory"))
+        self.assertEqual(store.find_root(os.path.join(plain, "a", "b")), plain)
+
+    def test_never_the_home_folder_from_below(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(home, ".git"))  # a dotfiles repository in ~
+        os.makedirs(os.path.join(home, ".claude", "memory"))
+        os.makedirs(os.path.join(home, "notes", "x"))
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = home
+        try:
+            self.assertEqual(store.find_root(os.path.join(home, "notes", "x")), os.path.join(home, "notes", "x"))
+            self.assertEqual(store.find_root(home), home)  # started in ~ itself: ~ it is
+        finally:
+            os.environ["HOME"] = old
+
+    def test_a_session_in_a_subfolder_uses_the_store_at_the_top(self):
+        out = self.start(self.web)
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, ".claude", "memory", "records")))
+        self.assertFalse(os.path.exists(os.path.join(self.web, ".claude")))
+        self.assertIn("The project's top is %s (you were started in web/)" % self.repo, out)
+        rec = store.new_record("rule", "Never edit generated files", paths=["web/src/gen/**"])
+        store.add_record(store.project_root({"cwd": self.web}), rec)
+        self.assertNotIn("you were started in", self.start(self.repo))
+        self.assertIn(rec["id"], read(os.path.join(self.repo, ".claude", "memory", "index.md")))
+
+    def test_a_store_an_older_version_left_in_a_subfolder_is_moved_to_the_top(self):
+        scoped = store.new_record("rule", "Never edit the generated client", paths=["src/api/**", "*.sql"],
+                                  tools=["Edit:src/api/**", "Bash:psql*"])
+        wide = store.new_record("decision", "Use pnpm, not npm", why="npm's lockfile breaks CI")
+        for rec in (scoped, wide):
+            store.add_record(self.web, rec)  # where the old project_root put it
+        store.add_record(self.repo, wide)  # the same record already at the top: the top's copy stays
+        out = self.start(self.repo)
+        self.assertIn("Moved 1 record from web/.claude/memory/ into the project's store", out)
+        moved = store.get_record(self.repo, scoped["id"])
+        self.assertEqual(moved["applies"]["paths"], ["web/src/api/**", "web/**/*.sql"])
+        self.assertEqual(moved["applies"]["tools"], ["Edit:web/src/api/**", "Bash:psql*"])
+        self.assertEqual(store.load_records(self.web), [])
+        self.assertIn("moved-in %s: from web/.claude/memory/" % scoped["id"],
+                      read(os.path.join(self.repo, ".claude", "memory", "log.md")))
+        self.assertIn("moved-out: the records here now live in ../.claude/memory/",
+                      read(os.path.join(self.web, ".claude", "memory", "log.md")))
+        self.assertNotIn(scoped["id"], read(os.path.join(self.web, ".claude", "memory", "index.md")))
+        self.assertNotIn("Moved", self.start(self.repo))  # once
+        # The moved rule is matched where it now lives.
+        self.assertTrue(scopes_match(moved, "Edit", {"file_path": os.path.join(self.web, "src", "api", "client.ts")},
+                                     self.repo))
+
+    def test_nested_repositories_and_dependency_folders_are_not_searched(self):
+        for folder in (os.path.join(self.repo, "vendor-repo"), os.path.join(self.repo, "node_modules", "pkg")):
+            if folder.endswith("vendor-repo"):
+                os.makedirs(os.path.join(folder, ".git"))
+            store.add_record(folder, store.new_record("fact", "A record of another project"))
+        self.assertEqual(store.stray_stores(self.repo), [])
+        self.assertNotIn("Moved", self.start(self.repo))
+
+
+def scopes_match(rec, tool, tool_input, root):
+    import scopes
+    rel = scopes.paths_in_tool_input(tool, tool_input, root)
+    return scopes.tool_call_matches(rec, tool, tool_input, rel)[0]
+
+
 if __name__ == "__main__":
     unittest.main()

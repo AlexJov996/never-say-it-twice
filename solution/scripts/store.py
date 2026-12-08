@@ -62,22 +62,40 @@ LOG_HEADER = (
 # Paths
 
 
+def start_folder(hook_input=None):
+    """Where Claude was started: CLAUDE_PROJECT_DIR, else the hook input's cwd, else the current folder."""
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not start and isinstance(hook_input, dict):
+        start = hook_input.get("cwd")
+    return os.path.abspath(start or os.getcwd())
+
+
 def project_root(hook_input=None):
-    """The project the plugin runs in: CLAUDE_PROJECT_DIR, else the hook input's cwd, else the nearest folder at or
-    above the current one that has .claude/memory/ or .git (so a script run from a subfolder finds the project)."""
-    root = os.environ.get("CLAUDE_PROJECT_DIR")
-    if not root and isinstance(hook_input, dict):
-        root = hook_input.get("cwd")
-    if root:
-        return os.path.abspath(root)
-    here = folder = os.path.abspath(os.getcwd())
+    """The project the plugin runs in, the same whichever folder of it Claude was started in (find_root of
+    start_folder), so a session started in a subfolder and one started at the top share one store."""
+    return find_root(start_folder(hook_input))
+
+
+def find_root(start):
+    """The top of the git repository start is in (the nearest folder at or above it with .git, a folder or, in a
+    worktree or submodule, a file). Outside git, the nearest folder at or above start that already has
+    .claude/memory/, else start itself. The home folder and / are never taken from below: a dotfiles repository
+    in ~ would make ~/.claude, Claude Code's own folder, the store of every project under it."""
+    start = os.path.abspath(start)
+    home = os.path.realpath(os.path.expanduser("~"))
+    folder, nearest_store = start, None
     while True:
-        if os.path.isdir(os.path.join(folder, ".claude", "memory")) or os.path.exists(os.path.join(folder, ".git")):
+        if folder != start and (os.path.realpath(folder) == home or os.path.dirname(folder) == folder):
+            break
+        if os.path.exists(os.path.join(folder, ".git")):
             return folder
+        if nearest_store is None and os.path.isdir(memory_dir(folder)):
+            nearest_store = folder
         parent = os.path.dirname(folder)
         if parent == folder:
-            return here
+            break
         folder = parent
+    return nearest_store or start
 
 
 def memory_dir(root):
@@ -193,6 +211,84 @@ def ensure_store(root):
     if not os.path.exists(os.path.join(memory_dir(root), "log.md")):
         _write_text(os.path.join(memory_dir(root), "log.md"), LOG_HEADER)
     return memory_dir(root)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Stores left in subfolders
+
+# Folders never searched for a stray store: dependencies, build output, and any folder starting with "."
+_SKIP_DIRS = {"node_modules", "vendor", "venv", "env", "dist", "build", "target", "out", "coverage", "Pods",
+              "__pycache__", "bower_components", "site-packages"}
+STRAY_SEARCH_LIMIT = 5000  # folders looked at, at most: a session start must stay fast in a large repository
+
+
+def stray_stores(root, limit=STRAY_SEARCH_LIMIT):
+    """Folders under a git root, other than the root, that hold a store with records: left there by an older
+    version, which kept the store in the folder Claude was started in. A nested repository is its own project and
+    is not searched; nor are dependency, build and dot folders."""
+    if not os.path.exists(os.path.join(root, ".git")):
+        return []
+    found, seen = [], 0
+    for folder, dirs, _ in os.walk(root):
+        seen += 1
+        if seen > limit:
+            break
+        if folder != root and os.path.isdir(records_dir(folder)):
+            if any(n.endswith(".md") and not n.startswith(".") for n in os.listdir(records_dir(folder))):
+                found.append(folder)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _SKIP_DIRS
+                         and not os.path.exists(os.path.join(folder, d, ".git")))
+    return found
+
+
+def _under(prefix, pattern):
+    """A path glob of a record kept in <prefix>/, made relative to the root: "src/**" is "web/src/**", and
+    "*.sql" (a name anywhere in that folder) is "web/**/*.sql"."""
+    pattern = pattern.strip().lstrip("/")
+    if not pattern:
+        return pattern
+    if "/" not in pattern.rstrip("/") and not pattern.startswith("**"):
+        return "%s/**/%s" % (prefix, pattern)
+    return "%s/%s" % (prefix, pattern)
+
+
+_PATH_TOOLS = {"edit", "write", "multiedit", "notebookedit", "read", "*"}
+
+
+def adopt_stray_stores(root):
+    """Move the records of each stray store (see stray_stores) into the root's store, with their paths made
+    relative to the root, so a session started anywhere in the repository sees them. A record the root already
+    has (same id) keeps the root's copy. Both logs say what moved; the stray store is left with an empty index.
+    Returns one line per store moved, for the session start."""
+    notes = []
+    for folder in stray_stores(root):
+        prefix = os.path.relpath(folder, root).replace(os.sep, "/")
+        moved = 0
+        with _locked(root):
+            ensure_store(root)
+            have = {r["id"] for r in load_records(root)}
+            for rec in load_records(folder):
+                if rec["id"] not in have:
+                    rec["applies"]["paths"] = [_under(prefix, p) for p in rec["applies"]["paths"]]
+                    tools = []
+                    for pattern in rec["applies"]["tools"]:
+                        name, sep, rest = pattern.partition(":")
+                        if sep and rest.strip() and rest.strip() != "*" and name.strip().lower() in _PATH_TOOLS:
+                            pattern = "%s:%s" % (name, _under(prefix, rest))
+                        tools.append(pattern)
+                    rec["applies"]["tools"] = tools
+                    write_record(root, rec)
+                    append_log(root, "moved-in", rec["id"], "from %s/.claude/memory/" % prefix)
+                    moved += 1
+                os.unlink(record_path(folder, rec["id"]))
+            rebuild_index(root)
+        rebuild_index(folder, [])
+        _append_text(os.path.join(memory_dir(folder), "log.md"),
+                     "- %s moved-out: the records here now live in %s/.claude/memory/ (the repository's top)\n"
+                     % (now_utc(), os.path.relpath(root, folder).replace(os.sep, "/")))
+        notes.append("Moved %d record%s from %s/.claude/memory/ into the project's store at the repository's top, "
+                     "so sessions started anywhere in it see them." % (moved, "" if moved == 1 else "s", prefix))
+    return notes
 
 
 # ---------------------------------------------------------------------------------------------------------------

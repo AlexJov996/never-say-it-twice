@@ -147,7 +147,17 @@ def main(hook_input):
     if hook_input.get("source") in ("compact", "clear"):
         scopes.forget_delivered(root, hook_input.get("session_id"))  # the context lost what was shown
     store.ensure_store(root)
-    sys.stdout.write(build(root, changes(root)) + "\n")
+    try:
+        moved = store.adopt_stray_stores(root)
+    except Exception as err:  # moving old records is a repair: never let it cost the memory printout
+        moved = []
+        sys.stderr.write("never-say-it-twice: stray store check skipped (%s)\n" % err.__class__.__name__)
+    out = build(root, moved + changes(root))
+    start = store.start_folder(hook_input)
+    if start != root:
+        out = out.replace(STORE_LINE, STORE_LINE + " The project's top is %s (you were started in %s/): the store and "
+                          "every path in a record are relative to the top." % (root, os.path.relpath(start, root)), 1)
+    sys.stdout.write(out + "\n")
 
 
 if __name__ == "__main__":

@@ -83,7 +83,8 @@ TEMPLATE_NOTES = (
     "Fields: kind is decision | rule | fact | failure | preference, and the id prefix follows it "
     "(dec | rule | fact | fail | pref; keep the date and code). "
     "Leave applies empty when it holds everywhere; fill it only when they said where, for which task or for which "
-    "command it holds (a scoped record is shown only there): applies.paths: globs like \"src/api/**\"; "
+    "command it holds (a scoped record is shown only there): applies.paths: globs relative to the project's top (the folder holding .claude/memory/), like "
+    "\"src/api/**\"; "
     "applies.tasks: words of the prompts it is for; "
     'applies.tools: patterns like "Bash:git push --force*" or "Edit" (matched word by word: the program and '
     "subcommand first, with any options between them passed over, so \"Bash:git stash*\" also takes "

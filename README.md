@@ -89,6 +89,12 @@ Everything is written inside the project you use it in, never inside the plugin:
 <project>/.claude/rules/<id>.md   a native Claude Code rule for each active record scoped to paths
 ```
 
+`<project>` is the top of the git repository, whichever folder of it Claude was started in, so a session started
+in `web/` and one started at the top share one store. Outside git it is the nearest folder above that already has
+a store, else the folder Claude was started in; never your home folder from below. A store an older version left in
+a subfolder is moved to the top at the next session start, its paths made relative to the top (`src/**` becomes
+`web/src/**`); both logs say so.
+
 A record holds `id`, `kind` (decision | rule | fact | failure | preference), `what`, `why`, `source` (who:
 person | claude | tool-output, never a name; when; session; the exact words said), `applies` (paths, tasks,
 tools; empty means everywhere), `until` (an end condition, or `never`), `status` (active | retired | superseded |
