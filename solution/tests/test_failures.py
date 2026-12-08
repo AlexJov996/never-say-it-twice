@@ -209,5 +209,63 @@ class LearnTest(unittest.TestCase):
                 self.assertNotIn(secret, read(os.path.join(folder, name)))
 
 
+class ForeignExitLabelTest(unittest.TestCase):
+    """An exit code printed after a label in Serbian, German, Spanish or French, or after "$?=" alone."""
+
+    def test_the_label_is_read(self):
+        cases = (
+            ("Грешка\nкод: 1", "./x.sh; echo код: $?", True),
+            ("ok\nkod: 0", "./x.sh; echo kod: $?", False),
+            ("greška\nkod: 2", "./x.sh; echo kod: $?", True),
+            ("greška\nizlazni kod: 2", "./x.sh; echo izlazni kod: $?", True),
+            ("грешка\nизлазни код: 2", "./x.sh; echo излазни код: $?", True),
+            ("Fehler\nExit-Code: 2", "./x.sh; echo Exit-Code: $?", True),
+            ("Fehler\nRückgabewert: 1", "./x.sh; echo Rückgabewert: $?", True),
+            ("error\ncódigo: 1", "./x.sh; echo código: $?", True),
+            ("error\ncódigo de salida: 1", "./x.sh; echo código de salida: $?", True),
+            ("ok\ncódigo de salida: 0", "./x.sh; echo código de salida: $?", False),
+            ("erreur\ncode de sortie: 1", "./x.sh; echo code de sortie: $?", True),
+            ("erreur\nstatut: 1", "./x.sh; echo statut: $?", True),
+            ("failed\nstatus: 1", "./x.sh; echo status: $?", True),
+            ("…\nrc=3", "cmd; echo rc=$?", True),
+            ("x\n$?=1", 'cmd; echo "\\$?=$?"', True),
+            ("x\n?=1", "cmd; echo ?=$?", True),
+            ("x\n?=0", "cmd; echo ?=$?", False),
+        )
+        for stdout, command, want in cases:
+            with self.subTest(stdout=stdout):
+                self.assertEqual(failures.printed_exit_code(stdout, command), want)
+
+    def test_status_alone_still_needs_the_command_to_ask_for_it(self):
+        for stdout, command in (("Status: 2", "x"), ("statut: 2", "x"), ("deploy status 3", "kubectl rollout status x"),
+                                ("HTTP status 200", "curl -s -w 'HTTP status %{http_code}' x; echo $?")):
+            with self.subTest(stdout=stdout):
+                self.assertFalse(failures.printed_exit_code(stdout, command))
+
+
+class ScriptSeparatorTest(unittest.TestCase):
+    """check-links, check:links, check_links and checkLinks are one subject."""
+
+    def test_any_separator_is_the_same_subject(self):
+        failed = failures.describe_command("pnpm run check-links")
+        for command in ("pnpm check:links", "pnpm run check_links", "npm run checkLinks", "yarn CHECK-LINKS"):
+            with self.subTest(command=command):
+                self.assertTrue(failures.same_subject(failed, failures.describe_command(command)))
+        self.assertFalse(failures.same_subject(failed, failures.describe_command("pnpm check:types")))
+        self.assertFalse(failures.same_subject(failed, failures.describe_command("pnpm run check-links")))
+
+
+class SeparatorLearnTest(unittest.TestCase):
+    setUp, tearDown, post = LearnTest.setUp, LearnTest.tearDown, LearnTest.post
+
+    def test_a_script_name_with_another_separator_is_learned(self):
+        self.post("pnpm run check-links", error='ERR_PNPM_NO_SCRIPT  Missing script: check-links')
+        self.post("pnpm check:links")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["kind"], "failure")
+        self.assertEqual(rec["what"], "Use `pnpm check:links`, not `pnpm run check-links`")
+        self.assertIn("Missing script: check-links", rec["why"])
+
+
 if __name__ == "__main__":
     unittest.main()

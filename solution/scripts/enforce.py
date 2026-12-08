@@ -60,11 +60,30 @@ _CLAUSE_END = re.compile(r"\s*(?:[,;(]|:(?=\s|$)|\s-+\s|\s—|\s(?:because|since
                          r"|\s(?:jer|zato\s+[šs]to|po[šs]to|umesto|ina[čc]e|јер|зато\s+што|пошто|уместо|иначе|weil|denn|"
                          r"sonst|statt|anstatt|porque|ya\s+que|puesto\s+que|en\s+lugar\s+de|en\s+vez\s+de|"
                          r"parce\s+qu(?:e|')|puisque|au\s+lieu\s+de|sinon)(?!\w))", re.I)
-# Words around the command that only say where or how, not which command: dropped.
-_FILLER_END = re.compile(r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s+(?:this|the|our|any)\s+(?:repo(?:sitory)?"
-                         r"|project|codebase|code\s?base|workspace|folder|directory|machine|checkout)|here|again|"
-                         r"anymore|any\s?more|ever|directly|manually|by\s+hand|yourself|please|at\s+all|locally|"
-                         r"on\s+your\s+own)$", re.I)
+# Words around the command that only say where or how, not which command: dropped. In English, Serbian (Latin and
+# Cyrillic), German, Spanish and French, each a whole word or phrase at the end ("Nikad ne pokreći pnpm db:push
+# lokalno" is about pnpm db:push). The program itself is never dropped (_strip_fillers): "Never run sam" is sam.
+_FILLER_END = re.compile(
+    r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s+(?:this|the|our|any)\s+(?:repo(?:sitory)?"
+    r"|project|codebase|code\s?base|workspace|folder|directory|machine|checkout)|here|again|"
+    r"anymore|any\s?more|ever|directly|manually|by\s+hand|yourself|please|at\s+all|locally|"
+    r"on\s+your\s+own"
+    # Serbian, Latin
+    r"|lokalno|ovde|ovdje|tu|ponovo|opet|vi[šs]e|ikada?|ru[čc]no|sam[ai]?|direktno|molim\s+(?:te|vas)|uop[šs]te|"
+    r"u\s+ovom\s+(?:repou|repozitorijumu|projektu|folderu)|na\s+ovoj\s+ma[šs]ini|na\s+ovom\s+ra[čc]unaru"
+    # Serbian, Cyrillic
+    r"|локално|овде|овдје|ту|поново|опет|више|икада?|ручно|сам[аи]?|директно|молим\s+(?:те|вас)|уопште|"
+    r"у\s+овом\s+(?:репоу|репозиторијуму|пројекту|фолдеру)|на\s+овој\s+машини|на\s+овом\s+рачунару"
+    # German
+    r"|lokal|hier|wieder|nochmal|jemals|manuell|von\s+hand|selbst|direkt|bitte|(?:ü|ue)berhaupt|"
+    r"in\s+diesem\s+(?:repo(?:sitory)?|projekt|ordner)|auf\s+dieser\s+maschine|auf\s+diesem\s+rechner"
+    # Spanish
+    r"|localmente|aqu[íi]|de\s+nuevo|otra\s+vez|nunca\s+m[áa]s|manualmente|a\s+mano|directamente|por\s+favor|"
+    r"en\s+este\s+(?:repo(?:sitorio)?|proyecto)|en\s+esta\s+(?:carpeta|m[áa]quina)"
+    # French
+    r"|localement|ici|encore|[àa]\s+nouveau|de\s+nouveau|manuellement|[àa]\s+la\s+main|directement|"
+    r"s'il\s+(?:te|vous)\s+pla[îi]t|dans\s+ce\s+(?:repo|d[ée]p[ôo]t|projet|dossier)|sur\s+cette\s+machine"
+    r")$", re.I)
 # "to main", "onto develop": the branch or target after a command. The preposition is dropped and the word kept.
 _PREPOSITIONS = frozenset(("to", "on", "onto", "into", "against", "towards"))
 _SHELL_WORD = re.compile(r"^[\w@%+=:,./*~-]+$")
@@ -111,9 +130,7 @@ def _command_in(phrase, run_verb):
     qualifier = _QUALIFIER.search(phrase)
     if qualifier:
         phrase = phrase[:qualifier.start()]
-    words = phrase.split()
-    while words and _FILLER_END.search(" " + " ".join(words)):
-        words = _FILLER_END.sub("", " " + " ".join(words)).split()
+    words = _strip_fillers(phrase.split(), keep=1)
     if not words or not all(_SHELL_WORD.match(w) for w in words):
         return None
     words = _git_push_verb(words)
@@ -132,14 +149,27 @@ def _tail_words(tail):
     qualifier = _QUALIFIER.search(tail)
     tail = tail[:qualifier.start()] if qualifier else tail
     tail = _TRAILING_VERB.sub("", " " + tail.strip())
-    words = tail.split()
-    while words and _FILLER_END.search(" " + " ".join(words)):
-        words = _FILLER_END.sub("", " " + " ".join(words)).split()
+    words = _strip_fillers(tail.split())
     if words and words[0].lower() in _PREPOSITIONS:
         words = words[1:]
     if (not words or len(words) > 2 or any(w.lower() in _TAIL_STOP for w in words)
             or not all(_SHELL_WORD.match(w) and w.isascii() for w in words)):
         return []
+    return words
+
+
+def _strip_fillers(words, keep=0):
+    """words without the fillers at their end (_FILLER_END), one after another ("pnpm db:push ovde, molim te"), but
+    never the first keep words."""
+    while len(words) > keep:
+        joined = " " + " ".join(words)
+        m = _FILLER_END.search(joined)
+        if not m:
+            break
+        left = joined[:m.start()].split()
+        if len(left) < keep:
+            break
+        words = left
     return words
 
 
@@ -189,7 +219,14 @@ def _forbidden_part(rec):
     end = _clause_end(rest)
     if end:
         rest = rest[:end.start()]
+    if _GERMAN_FIRST.match(negation.group(0)):
+        rest = _GERMAN_END.sub("", rest)  # "Führe nie pnpm db:push aus", "Fass wiki/families nicht an"
     return negation, rest
+
+
+# A German rule that starts with its verb ends with the negation and the verb's particle: "... nicht an", "... aus".
+_GERMAN_FIRST = re.compile(r"(?:%s)(?!\w)" % tidy.GERMAN_FIRST_VERBS, re.I)
+_GERMAN_END = re.compile(r"(?:\s+(?:nicht|nie|niemals))?(?:\s+(?:an|aus|auf|mehr))?[\s.!]*$", re.I)
 
 
 def named_commands(rec):
@@ -292,8 +329,11 @@ KNOWN_FILENAMES = frozenset("""
     Makefile makefile GNUmakefile Dockerfile Containerfile Procfile Gemfile Rakefile Jenkinsfile Vagrantfile Brewfile
     Pipfile Justfile justfile LICENSE LICENCE COPYING CODEOWNERS
 """.split())
-# The words after which a word is where a rule points: "under public", "in wiki", "to .env".
-_PLACE_WORDS = frozenset(("under", "in", "inside", "within", "into", "to"))
+# The words after which a word is where a rule points: "under public", "in wiki", "to .env", and the same in
+# Serbian, German, Spanish and French; and after a verb of a rule about files in those languages ("Не дирај wiki").
+_PLACE_WORDS = frozenset(("under", "in", "inside", "within", "into", "to",
+                          "u", "у", "unter", "im", "en", "dans", "sous", "bajo", "à"))
+_EDIT_VERB = re.compile(r"(?:%s)$" % tidy.FOREIGN_EDIT_VERBS, re.I)
 _FILENAME = re.compile(r"^\.?[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]+$|^\.[\w-]+$")
 _GLOB_CHARS = re.compile(r"[*?\[]")
 
@@ -333,7 +373,8 @@ def path_words(text, root=None):
     for i, m in enumerate(words):
         raw = m.group(0)
         word = re.sub(r"^\./", "", raw.strip("`'\"“”‘’()[]{}<>,;:!?").rstrip(".")).rstrip("/")
-        after_place = i > 0 and words[i - 1].group(0).lower() in _PLACE_WORDS
+        before = words[i - 1].group(0).lower() if i > 0 else ""
+        after_place = before in _PLACE_WORDS or bool(_EDIT_VERB.match(before))
         if not word or not ("/" in raw or _FILENAME.match(word) or word in KNOWN_FILENAMES or after_place):
             continue
         glob = _project_glob(root, word)

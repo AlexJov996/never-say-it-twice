@@ -50,7 +50,7 @@ FOREIGN_RUN_VERBS = (
     r"pokre[ćc]i|pokreni|pokretati|pokrenuti|pokre[ćc]ite|pokrenite|izvr[šs]i|izvr[šs]avaj|izvr[šs]iti|pozivaj|pozovi|"
     r"pozivati|kucaj|ukucaj|kucati|покрећи|покрени|покретати|покренути|покрећите|покрените|изврши|извршавај|извршити|"
     r"позивај|позови|позивати|куцај|укуцај|куцати|"
-    r"ausf(?:ü|ue)hren|aufrufen|starten|"
+    r"ausf(?:ü|ue)hren|aufrufen|starten|f(?:ü|ue)hre|rufe?|starte|"
     r"ejecutes|ejecutar|ejecuta|ejecuten|corras|correr|lances|lanzar|llames|llamar|invoques|invocar|escribas|"
     r"lancer|lance|lancez|ex[ée]cuter|ex[ée]cute|ex[ée]cutez|appeler|appelle|appelez|invoquer|taper|tape|tapez")
 FOREIGN_USE_VERBS = (
@@ -59,18 +59,44 @@ FOREIGN_USE_VERBS = (
     r"verwenden|verwende|verwendet|benutzen|benutze|benutzt|nutzen|nutze|nutzt|"
     r"uses|usar|usa|usen|utilices|utilizar|utiliza|"
     r"utiliser|utilise|utilisez|employer|emploie|employez")
-# The same negations in those languages. A bare Serbian "ne" negates only before one of those verbs, so
-# "Ne znam zašto build pada" (I don't know why the build fails) forbids nothing. French comes first, so the "ne" of
-# "Ne lance pas git stash" takes its "pas".
+# The verbs of a rule about files: touch, change, delete, write, add, commit. A word right after one of them is where
+# the rule points (enforce.path_words), as after "under" or "in": "Не дирај wiki" is about wiki/.
+FOREIGN_EDIT_VERBS = (
+    r"dirati|diraj(?:te)?|menjati|menjaj(?:te)?|mijenjaj(?:te)?|brisati|bri[šs]i(?:te)?|pisati|pi[šs]i(?:te)?|"
+    r"dodavati|dodaj(?:te)?|komitovati|komituj(?:te)?|"
+    r"дирати|дирај(?:те)?|мењати|мењај(?:те)?|мијењај(?:те)?|брисати|бриши(?:те)?|писати|пиши(?:те)?|додавати|"
+    r"додај(?:те)?|комитовати|комитуј(?:те)?|"
+    r"anfassen|anfass|fasse?|(?:ä|ae)ndern|(?:ä|ae)ndere?|l(?:ö|oe)schen|l(?:ö|oe)sche?|bearbeiten|bearbeite|"
+    r"ber(?:ü|ue)hren|ber(?:ü|ue)hre|"
+    r"tocar|toques|toca|modificar|modifiques|modifica|borrar|borres|borra|editar|edites|"
+    r"toucher|touche[sz]?|modifier|modifie[sz]?|supprimer|supprime[sz]?|[ée]diter|[ée]dite[sz]?")
+# Words after a bare Serbian "ne" / "не" that make a statement, not an imperative: "Ne znam zašto build pada" (I
+# don't know why the build fails), "Ne mogu", "Ne treba", "Ne radi" (it doesn't work) forbid nothing.
+_NOT_IMPERATIVE = (
+    r"znam|zna[šs]|znamo|znate|znaju|mogu|mo[žz]e[šs]?|mo[žz]emo|mo[žz]ete|treba|trebam|trebaju|[žz]elim|"
+    r"[žz]eli[šs]?|[žz]elimo|vidim|vidi[šs]|vidimo|mislim|razumem|razumijem|radi|rade|valja|postoji|postoje|"
+    r"bih|bi|bismo|biste|sećam|secam|verujem|vjerujem|"
+    r"знам|знаш|знамо|знате|знају|могу|може[ш]?|можемо|можете|треба|требам|требају|желим|жели[ш]?|желимо|видим|"
+    r"видиш|видимо|мислим|разумем|разумијем|ради|раде|ваља|постоји|постоје|бих|би|бисмо|бисте|сећам|верујем|вјерујем")
+# German puts the verb first and the negation after it: "Führe nie pnpm db:push aus", "Fass wiki/families nicht an".
+GERMAN_FIRST_VERBS = (r"f(?:ü|ue)hre|rufe?|starte|verwende|benutze|nutze|fasse?|(?:ä|ae)ndere?|l(?:ö|oe)sche?|"
+                      r"bearbeite|ber(?:ü|ue)hre|schreibe?|committe|pushe?")
+# The same negations in those languages. A bare Serbian "ne" / "не" negates before an imperative (any word but the
+# statements of _NOT_IMPERATIVE), so "Не дирај wiki/" forbids and "Ne znam zašto build pada" does not. French comes
+# first, so the "ne" of "Ne lance pas git stash" takes its "pas".
 _FOREIGN_NEGATION = (
     r"ne\s+(?:jamais|pas|plus)|n'\S+\s+(?:jamais|pas|plus)|ne\s+\S+\s+(?:jamais|pas|plus)|jamais|"
     r"il\s+ne\s+faut\s+(?:jamais|pas)|on\s+ne\s+doit\s+(?:jamais|pas)|"
     r"nikad[a]?|nikako|nemoj(?:te)?|ne\s+sme(?:mo|š|s|te)?|ne(?=\s+(?:%(verbs)s)(?!\w))|"
     r"никад[а]?|никако|немој(?:те)?|не\s+сме(?:мо|ш|те)?|не(?=\s+(?:%(verbs)s)(?!\w))|zabranjeno|забрањено|"
+    r"(?:ne|не)(?=\s+(?!(?:%(statements)s)(?![\w-]))[^\W\d_])|"
+    r"(?:%(german)s)\s+(?:niemals|nie|kein(?:e|en|em|er|es)?)|"
+    r"(?:%(german)s)(?=\s+[^,;]*?\s(?:nicht|nie|niemals)(?:\s+(?:an|aus|auf|mehr))?(?:[\s,;.!]|$))|"
     r"niemals|nie|kein(?:e|en|em|er|es)?|(?:du|wir|ihr|man)\s+(?:darfst|d(?:ü|ue)rfen|d(?:ü|ue)rft|darf|sollst|"
     r"sollen|sollt|solltest|sollte|m(?:ü|ue)sst)\s+(?:niemals|nie|nicht|kein\w*)|"
     r"nunca|jam[áa]s|prohibido"
-) % {"verbs": FOREIGN_RUN_VERBS + "|" + FOREIGN_USE_VERBS}
+) % {"verbs": FOREIGN_RUN_VERBS + "|" + FOREIGN_USE_VERBS, "statements": _NOT_IMPERATIVE,
+     "german": GERMAN_FIRST_VERBS}
 _FOREIGN_POLITE = r"bitte|por\s+favor|molim\s+(?:te|vas)|молим\s+(?:те|вас)|s'il\s+(?:te|vous)\s+pla[îi]t"
 _NEGATIVE_START = re.compile(
     r"^(?:(?:always|please|we|you|should|must|and|but|also|so|then)\s+|(?:%s),?\s+)*(?:never|don'?t|do\s+not|avoid|"

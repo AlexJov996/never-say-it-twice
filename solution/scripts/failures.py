@@ -72,14 +72,20 @@ def masked_by_filter(command):
     return True
 
 
+# The labels of an exit code, in English and in Serbian (Latin, Cyrillic), German, Spanish and French: "exit code",
+# "kod", "излазни код", "Rückgabewert", "código de salida", "code de sortie", and "$?" or "?" alone ("$?=1").
+_EXIT_LABEL = (r"exit(?:[\s-]*(?:code|status))?|rc|ret(?:urn)?[\s-]*code|(?:izlazni\s+)?kod|(?:излазни\s+)?код|"
+               r"r(?:ü|ue)ckgabewert|c[óo]digo(?:\s+de\s+salida)?|code\s+de\s+sortie|\$\?|\?")
 # An exit code the command printed itself, as the last line of its output: "EXIT: 1", "exit code: 127",
-# "BUILD EXIT=2", "exit status 1" (./build.sh; echo "EXIT: $?").
-# "status" alone is no exit code: "HTTP status 200" (curl -w), "deploy status 3". Only "exit status" is.
-_PRINTED_EXIT = re.compile(r"^\s*(?:[\w-]+\s+)?(?:exit(?:[\s-]*(?:code|status))?|rc|ret(?:urn)?[\s-]*code)\s*[:=]?\s*"
-                           r"(\d+)\s*$", re.I)
+# "BUILD EXIT=2", "exit status 1" (./build.sh; echo "EXIT: $?"), "kod: 1", "Exit-Code: 2".
+# "status" alone is no exit code: "HTTP status 200" (curl -w), "deploy status 3". Only "exit status" is, and
+# "status" / "statut" when the command asked for $? (_PRINTED_CODES).
+_PRINTED_EXIT = re.compile(r"^\s*(?:[\w-]+\s+)?(?:%s)\s*[:=]?\s*(\d+)\s*$" % _EXIT_LABEL, re.I)
 # A bare number, or numbers, printed by a command that asked for $? or PIPESTATUS (echo "${PIPESTATUS[@]}"), after
-# at most one label word: "2", "code=2", "status 1" (echo status $?).
-_PRINTED_CODES = re.compile(r"^\s*(?:[A-Za-z_][\w-]*(?:\s*[:=]\s*|\s+))?(\d+(?:\s+\d+)*)\s*$")
+# one label word in any script, or one of the labels above: "2", "code=2", "status 1" (echo status $?),
+# "statut: 1", "код: 1", "código de salida: 1". Two words that are no label ("HTTP status 200") are none.
+_PRINTED_CODES = re.compile(r"^\s*(?:(?:%s|[^\W\d][\w'-]*)(?:\s*[:=]\s*|\s+))?(\d+(?:\s+\d+)*)\s*$" % _EXIT_LABEL,
+                            re.I)
 
 
 def _plugin_command(command):
@@ -228,11 +234,19 @@ def worked_parts(command):
     return [p for p, _ in tail]
 
 
+def subject_key(word):
+    """A subject word without its separators and case: check-links, check:links, check_links and checkLinks are
+    one script."""
+    return re.sub(r"[:_-]", "", word.lower())
+
+
 def same_subject(failed, worked):
-    """A different form of the same thing: they share a script/subcommand word and are not the same command."""
+    """A different form of the same thing: they share a script/subcommand word (whatever its separators: "pnpm run
+    check-links" and "pnpm check:links") and are not the same command."""
     if failed["text"] == worked["text"]:
         return False
-    return bool(failed["subjects"] & worked["subjects"])
+    keys = {subject_key(s) for s in failed["subjects"]} - {""}
+    return bool(keys & {subject_key(s) for s in worked["subjects"]})
 
 
 def error_lines(output, limit=2):

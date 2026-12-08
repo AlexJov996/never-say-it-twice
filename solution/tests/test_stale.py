@@ -275,7 +275,7 @@ class RememberUntilTest(HookCase):
     def test_a_condition_it_cannot_check_is_saved_with_a_note(self):
         out, rec = self.remember("the redesign ships")
         self.assertEqual(rec["until"], "the redesign ships")
-        self.assertIn("not a condition the plugin can check", out)
+        self.assertIn("until: the redesign ships: not checkable", out)
         out, rec = self.remember("file src/new exists")
         self.assertNotIn("until", out)  # a condition it checks, not yet true: nothing to say about it
         out, rec = self.remember("file src/old gone")  # already true, and not turned around: a warning

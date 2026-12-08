@@ -177,5 +177,45 @@ class UnknownTest(Case):
         self.assertIsNone(conditions.opposite("branch x merged"))
 
 
+class DatesInFiveLanguagesTest(Case):
+    """A day.month.year or day/month/year date, bare or after до / do / posle / bis / nach / hasta / jusqu'au /
+    après le, is "after <date>"; "end of <month>" is the last day of that month, read when the record is saved."""
+
+    NOW = calendar.timegm((2026, 12, 8, 12, 0, 0))
+
+    def test_each_form_is_after_the_date(self):
+        for text in ("31.12.2026", "31.12.2026.", "31/12/2026", "31.12.26", "31/12/26", "until 31.12.2026",
+                     "do 31.12.2026", "до 31.12.2026", "posle 31.12.2026", "после 31.12.2026", "nakon 31.12.2026",
+                     "bis 31.12.2026", "nach dem 31.12.2026", "hasta el 31/12/2026", "hasta 31/12/2026",
+                     "después del 31/12/2026", "después de 31/12/2026", "jusqu'au 31/12/2026", "après le 31/12/2026",
+                     "after 2026-12-31", "until after 31.12.2026"):
+            with self.subTest(text=text):
+                self.assertEqual(conditions.normalize(text, now=self.NOW), "after 2026-12-31")
+                self.assertEqual(conditions.parse(text)[0], "after")
+                day = calendar.timegm((2026, 12, 31, 0, 0, 0))
+                self.assertEqual(self.state(text, now=day + 3600), NOT_MET)
+                self.assertEqual(self.state(text, now=day + 86400 + 1), MET)
+
+    def test_a_month_first_date_is_read_when_day_first_cannot_be(self):
+        self.assertEqual(conditions.normalize("12/31/2026"), "after 2026-12-31")
+        self.assertEqual(conditions.normalize("31.13.2026"), "31.13.2026")  # no such date: left as written
+
+    def test_end_of_a_month_is_its_last_day_this_year_or_next(self):
+        cases = (("end of January", "after 2027-01-31"), ("until end of January", "after 2027-01-31"),
+                 ("the end of February", "after 2027-02-28"), ("end of December", "after 2026-12-31"),
+                 ("until the end of december", "after 2026-12-31"))
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(conditions.normalize(text, now=self.NOW), want)
+        # Not read at check time: the year would move on with the clock and it would never be met.
+        self.assertEqual(self.state("end of January", now=self.NOW), UNKNOWN)
+
+    def test_free_text_is_kept_as_written(self):
+        for text in ("when the admin ships", "the migration lands", "until the migration lands"):
+            with self.subTest(text=text):
+                self.assertEqual(conditions.normalize(text, now=self.NOW), text)
+                self.assertEqual(self.state(text, now=self.NOW), UNKNOWN)
+
+
 if __name__ == "__main__":
     unittest.main()
