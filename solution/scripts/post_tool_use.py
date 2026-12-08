@@ -38,6 +38,8 @@ def take_in_record(hook_input):
     note = "never-say-it-twice: %s record %s." % ("saved" if is_new else "updated", rec["id"])
     if old is not None:
         note += " " + store.replaced_line(rec)
+    if store.kept_line(rec):
+        note += " " + store.kept_line(rec)
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
 
 

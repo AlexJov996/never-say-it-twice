@@ -16,7 +16,9 @@ per line (skipped_notices; the hashes of the lines it told about are kept in .cl
 
 The record's id is store.WRITTEN_PREFIX and a hash of the line as written, so a line is imported once, whatever
 happens to its record later (superseded, unblocked, retired by hand). When the line is changed or removed, its
-record is retired with that reason. A line a record already states (tidy.relation "duplicate") imports nothing.
+record is retired with that reason; when the same line is put back and every record of its hash was retired for
+that reason only, it is imported again, as a new record with the hash and a number after it (rule-md-<hash>-2),
+logged "re-imported", and session start says "Now enforced" as for a new line. A line a record already states (tidy.relation "duplicate") imports nothing.
 The records keep applies empty: what they forbid is read from their what at each call, as for any never-rule saved
 without applies, and session_start.in_claude_md_lines leaves them out of the printout, as CLAUDE.md already says them.
 A line about the project's code (enforce.is_code_rule: "Never read `wiki/` with `fs` in a loader.") is imported as a
@@ -148,6 +150,31 @@ def record_id(text):
     return store.WRITTEN_PREFIX + _hash(text)
 
 
+_ID_RE = re.compile(r"^(%s[0-9a-f]{12})(?:-(\d+))?$" % re.escape(store.WRITTEN_PREFIX))
+_GONE = "was changed or removed"
+
+
+def base_id(rec_id):
+    """rule-md-<hash> of a record imported from a line, the first time or again (rule-md-<hash>-2); None for any
+    other id."""
+    m = _ID_RE.match(rec_id)
+    return m.group(1) if m else None
+
+
+def _retired_for_the_line(root):
+    """Ids whose last retirement in log.md was for their line being changed or removed."""
+    path = os.path.join(store.memory_dir(root), "log.md")
+    if not os.path.exists(path):
+        return set()
+    last = {}
+    pattern = re.compile(r"^- \S+ retired (%s\S+): (.*)$" % re.escape(store.WRITTEN_PREFIX))
+    with open(path, encoding="utf-8") as f:
+        for m in map(pattern.match, f):
+            if m:
+                last[m.group(1)] = m.group(2).rstrip()
+    return {rec_id for rec_id, reason in last.items() if reason.endswith(_GONE)}
+
+
 def _told(root):
     try:
         with open(os.path.join(store.memory_dir(root), _SKIPPED_FILE), encoding="utf-8") as f:
@@ -196,29 +223,50 @@ def sync(root):
     qualified_ids = {record_id(line.text): line for line in left_out}
     notices, told_now = [], set()
     for rec in store.load_records(root, status="active"):
-        if rec["id"].startswith(store.WRITTEN_PREFIX) and rec["id"] not in present:
-            if rec["id"] in qualified_ids:  # imported by a version that took no notice of qualifiers
-                line = qualified_ids[rec["id"]]
+        base = base_id(rec["id"])
+        if base and base not in present:
+            if base in qualified_ids:  # imported by a version that took no notice of qualifiers
+                line = qualified_ids[base]
                 reason = "%s holds only sometimes, and the plugin cannot tell when" % where(line)
                 told_now.add(_hash(line.text))
             else:
-                reason = "%s was changed or removed" % _written_where(rec)
+                reason = "%s %s" % (_written_where(rec), _GONE)
             store.retire(root, rec["id"], reason)
             notices.append('Retired %s ("%s"): %s.' % (rec["id"], store._one_line(rec["what"], 80), reason))
     records = {r["id"]: r for r in store.load_records(root)}
     active = [r for r in records.values() if r["status"] == "active"]
+    by_hash = {}
+    for rec in records.values():
+        if base_id(rec["id"]):
+            by_hash.setdefault(base_id(rec["id"]), []).append(rec)
+    gone = None
     imported = []
     for rec_id, line in present.items():
-        rec = records.get(rec_id)
-        if rec is not None:  # imported before: once only
-            if rec["status"] == "active" and rec["why"] != "written in " + where(line):
-                store.update_field(root, rec_id, "why", "written in " + where(line))
-            continue
+        earlier = by_hash.get(rec_id, [])
+        new_id, again = rec_id, False
+        if earlier:  # imported before: once only, unless the line was removed and is back
+            live = [r for r in earlier if r["status"] == "active"]
+            for rec in live:
+                if rec["why"] != "written in " + where(line):
+                    store.update_field(root, rec["id"], "why", "written in " + where(line))
+            if live:
+                continue
+            gone = _retired_for_the_line(root) if gone is None else gone
+            if not all(r["status"] == "retired" and r["id"] in gone for r in earlier):
+                continue  # superseded, or retired by the person: their word stands
+            taken = {r["id"] for r in earlier}
+            n = 2
+            while "%s-%d" % (rec_id, n) in taken:
+                n += 1
+            new_id, again = "%s-%d" % (rec_id, n), True
         if any(tidy.relation(line.body, r["what"]) == "duplicate" for r in active):
             continue
         rec = store.new_record("rule", line.body, why="written in " + where(line), who="person",
-                               said=line.text.strip(), when=_when(root, line), rec_id=rec_id)
-        rec = store.import_record(root, rec, "from " + where(line))
+                               said=line.text.strip(), when=_when(root, line), rec_id=new_id)
+        if again:
+            rec = store.import_record(root, rec, where(line), event="re-imported")
+        else:
+            rec = store.import_record(root, rec, "from " + where(line))
         active.append(rec)
         imported.append(line)
     reminders = [l for l in imported if enforce.is_code_rule(_probe(l.body), root)]

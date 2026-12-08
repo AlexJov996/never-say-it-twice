@@ -168,7 +168,7 @@ def remember_decisions(hook_input):
         return []
     lines = ["never-say-it-twice remembered: " + "; ".join(
         "%s (%s)" % (store._one_line(r["what"], 60), r["id"]) for r in added)]
-    return lines + [store.replaced_line(r) for r in added if store.replaced_line(r)]
+    return lines + [line for r in added for line in (store.replaced_line(r), store.kept_line(r)) if line]
 
 
 if __name__ == "__main__":

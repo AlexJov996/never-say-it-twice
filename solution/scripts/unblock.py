@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stop blocking a rule, for when the person decides the block (or the rule) is wrong.
 
-    unblock.py <id> [reason ...]    enforce back to remind and breaches back to 0, logged with the reason
+    unblock.py <id> [reason ...]    enforce back to remind and breaches back to 0, logged with the reason; a
+                                    record saved to replace the rule while it blocked replaces it now
     unblock.py                      list the blocking rules
 
 The arguments may also come as one string ("<id> the reason"), as the /never-say-it-twice:unblock command passes
@@ -40,6 +41,13 @@ def main(argv):
         print("No record %s in .claude/memory/records/.%s" % (rec_id, (" Did you mean: %s?" % ", ".join(near)) if near else ""))
         return 1
     rec, (enforce, breaches) = store.unblock(root, rec_id, reason)
+    new = rec.get("_replaced_by")
+    if new:
+        print('Unblocked %s: %s. It was %s with %d breach%s. %s replaces it now ("%s", saved while it blocked), '
+              "so the rule is superseded." % (rec_id, store._one_line(rec["what"], 100), enforce, breaches,
+                                               "" if breaches == 1 else "es", new["id"],
+                                               store._one_line(new["what"], 100)))
+        return 0
     print("Unblocked %s: %s. It was %s with %d breach%s; it now reminds, and its breaches start again from 0. "
           "To drop the rule altogether: /never-say-it-twice:retire %s"
           % (rec_id, store._one_line(rec["what"], 100), enforce, breaches, "" if breaches == 1 else "es", rec_id))

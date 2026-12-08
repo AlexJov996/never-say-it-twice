@@ -709,8 +709,8 @@ def _update_field(root, rec_id, field, value):
     return write_record(root, rec)
 
 
-def append_log(root, event, rec_id, note=""):
-    """Append one line to log.md: time, event, record id and an optional note."""
+def append_log(root, event, rec_id, note="", sep=": "):
+    """Append one line to log.md: time, event, record id and an optional note (after sep)."""
     if not _EVENT_RE.match(event or ""):
         raise ValueError("bad log event %r" % (event,))
     _check_id(rec_id)
@@ -719,14 +719,16 @@ def append_log(root, event, rec_id, note=""):
         _write_text(path, LOG_HEADER)
     line = "- %s %s %s" % (now_utc(), event, rec_id)
     if note:
-        line += ": " + _one_line(scrub(note), 300)  # scrub before joining lines: .env lines are found by line
+        line += sep + _one_line(scrub(note), 300)  # scrub before joining lines: .env lines are found by line
     _append_text(path, line + "\n")
 
 
 def add_record(root, rec, supersedes=None):
     """Store a new record. If an active record has the same subject (or supersedes names one), the new record
     replaces it: the old one is marked superseded, so the memory never holds two lines that contradict each other.
-    A record whose id is already stored updates that record instead. Returns (record, superseded record or None)."""
+    A rule that blocks, or a never-rule already broken, is kept instead (holds_block): the new record is saved
+    beside it, and kept_line says so. A record whose id is already stored updates that record instead.
+    Returns (record, superseded record or None)."""
     with _locked(root):
         ensure_store(root)
         records = load_records(root)
@@ -742,18 +744,19 @@ def add_record(root, rec, supersedes=None):
             olds = [r for r in records if r["id"] == supersedes and r["status"] == "active"]
         olds += [r for r in find_all_same_subject(rec, records) if r not in olds]
         rec = write_record(root, rec)
-        _supersede(root, rec, olds, "added")
+        olds = _supersede(root, rec, olds, "added")
         rebuild_index(root)
         return rec, (olds[0] if olds else None)
 
 
-def import_record(root, rec, note=""):
+def import_record(root, rec, note="", event="added"):
     """Store a record imported from a line the person wrote (written.py). Unlike add_record it supersedes nothing:
-    the line stands beside the records, as it stands in CLAUDE.md. Returns the record as written."""
+    the line stands beside the records, as it stands in CLAUDE.md. event: "re-imported" for a line put back after
+    its record was retired. Returns the record as written."""
     with _locked(root):
         ensure_store(root)
         rec = write_record(root, rec)
-        append_log(root, "added", rec["id"], "%s: %s%s" % (rec["kind"], rec["what"], (" (%s)" % note) if note else ""))
+        append_log(root, event, rec["id"], "%s: %s%s" % (rec["kind"], rec["what"], (" (%s)" % note) if note else ""))
         rebuild_index(root)
         return rec
 
@@ -780,8 +783,25 @@ def _carry_failure_patterns(root, rec, olds):
         rec.update(write_record(root, rec))
 
 
+def holds_block(rec):
+    """True for a rule that blocks, or a never-rule already broken: a record that would supersede it does not.
+    Only the person ends it: unblock, or retire."""
+    if rec.get("enforce") == "block":
+        return True
+    import enforce  # enforce imports store: imported here, when it is needed
+    return int(rec.get("breaches") or 0) > 0 and enforce.is_never_rule(rec)
+
+
+_KEPT_NOTE = "blocking: a superseding record does not end a block; %s is saved beside it"
+_KEPT_RE = re.compile(r"^- \S+ kept ([a-z][a-z0-9-]+) blocking: .*; ([a-z][a-z0-9-]+) is saved beside it")
+
+
 def _supersede(root, rec, olds, event):
-    """Log the new record ("added ... replaces X") and mark each old one superseded by it ("superseded X by Y")."""
+    """Log the new record ("added ... replaces X") and mark each old one superseded by it ("superseded X by Y").
+    An old one that holds a block (holds_block) is kept, active and as it was, and logged so ("kept X blocking:
+    ..."): unblock lets the new record replace it then. Returns the records superseded."""
+    kept = [o for o in olds if holds_block(o)]
+    olds = [o for o in olds if o not in kept]
     _carry_failure_patterns(root, rec, olds)
     note = "%s: %s" % (rec["kind"], rec["what"])
     if olds:
@@ -792,7 +812,40 @@ def _supersede(root, rec, olds, event):
         old["superseded_by"] = rec["id"]
         write_record(root, old)
         append_log(root, "superseded", old["id"], "by %s: %s" % (rec["id"], rec["what"]))
+    for old in kept:
+        append_log(root, "kept", old["id"], _KEPT_NOTE % rec["id"], sep=" ")
     rec["_replaced"] = olds  # for replaced_line(); _clean() leaves it out of any later write
+    rec["_kept"] = kept  # for kept_line()
+    return olds
+
+
+def kept_line(rec):
+    """One line for each blocking rule the record would have replaced but did not, or "" when none."""
+    lines = []
+    for old in rec.get("_kept") or []:
+        if old.get("enforce") == "block":
+            held = "%s blocks and stays so" % old["id"]
+        else:
+            held = "%s was broken %d time%s and stays as it is" % (old["id"], old["breaches"],
+                                                                  "" if old["breaches"] == 1 else "s")
+        lines.append('never-say-it-twice: %s until the person runs /never-say-it-twice:unblock %s; after that the new '
+                     'record replaces it. %s is saved beside it; %s ("%s") stays active.' % (
+                         held, old["id"], rec["id"], old["id"], _one_line(old["what"], 80)))
+    return "\n".join(lines)
+
+
+def kept_beside(root, rec_id):
+    """The newest active record saved while rec_id blocked, that would have replaced it (log.md "kept"), or None."""
+    path = os.path.join(memory_dir(root), "log.md")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        newer = [m.group(2) for m in map(_KEPT_RE.match, f) if m and m.group(1) == rec_id]
+    for new_id in reversed(newer):
+        new = get_record(root, new_id)
+        if new is not None and new["status"] == "active":
+            return new
+    return None
 
 
 def replaced_line(rec):
@@ -842,7 +895,7 @@ def register_written(root, path):
         if is_new:
             if rec["status"] == "active":
                 olds = find_all_same_subject(rec, [r for r in load_records(root) if r["id"] != rec["id"]])
-            _supersede(root, rec, olds, "added")
+            olds = _supersede(root, rec, olds, "added")
         rebuild_index(root)
         return rec, (olds[0] if olds else None), is_new
 
@@ -908,6 +961,12 @@ def unblock(root, rec_id, reason=""):
         rec = write_record(root, rec)
         append_log(root, "unblocked", rec_id, "was %s with %d breaches%s" % (before[0], before[1],
                                                                             ("; " + reason) if reason else ""))
+        new = kept_beside(root, rec_id) if rec["status"] == "active" else None
+        if new is not None:  # saved to replace it while it blocked: it replaces it now
+            rec["status"], rec["superseded_by"] = "superseded", new["id"]
+            rec = write_record(root, rec)
+            append_log(root, "superseded", rec_id, "by %s: %s (saved while it blocked)" % (new["id"], new["what"]))
+            rec["_replaced_by"] = new
         rebuild_index(root)
         return rec, before
 
@@ -1034,6 +1093,88 @@ def topic_words(text):
             word = word[:-1]
         words.add(word)
     return words
+
+
+_EDGE_PUNCT = "`'\"“”‘’()[]{}<>,;:!?*"
+
+
+def _chunks(text):
+    """The whitespace-separated words of text, lower case, without the quotes and punctuation around them (a dot
+    only at the end: "v2." is v2, "3.11" stays)."""
+    out = []
+    for raw in text.lower().replace("’", "'").split():
+        word = raw.strip(_EDGE_PUNCT).rstrip(".").strip(_EDGE_PUNCT)
+        if word:
+            out.append(word)
+    return out
+
+
+def subject_words(text):
+    """The words a record is about (topic_words), where a word holding a digit counts whole, as written:
+    "folder-1", "v2", "3001" and "2026-12-08" are subject words of their own, never dropped and never split from
+    their letters, so "folder-1" and "folder-2" are two things."""
+    words = set()
+    for chunk in _chunks(text):
+        if any(c.isdigit() for c in chunk):
+            words.add(chunk)
+        else:
+            words |= topic_words(chunk)
+    return words
+
+
+# Pairs of words that say yes or no to the same thing: swapping one for the other says the record again, turned.
+POLARITY = (
+    ("always", "never"), ("tabs", "spaces"), ("tab", "space"), ("on", "off"), ("enable", "disable"),
+    ("enabled", "disabled"), ("allow", "forbid"), ("allowed", "forbidden"), ("allow", "disallow"),
+    ("allowed", "disallowed"),
+)
+_NUMBER = re.compile(r"^v?\d+(?:[.,:/-]\d+)*$")
+
+
+def _member(word, group):
+    """word in group, also as topic_words cut it ("postgre" for postgres)."""
+    return word in group or word + "s" in group
+
+
+def _is_number(word):
+    """3001, 2, 4.2, v18, 2026-12-08: a number or a version, with no letters other than a leading v."""
+    return bool(_NUMBER.match(word))
+
+
+def _swap_is_a_value(word_a, word_b, words_before):
+    """Whether swapping word_a for word_b keeps the subject: both numbers, both members of one ALTERNATIVES group,
+    a POLARITY pair, or a choosing verb (use, prefer, switch to, choose) up to three words before it."""
+    a, b = _normal_word(word_a), _normal_word(word_b)
+    if _is_number(a) and _is_number(b):
+        return True
+    if any(_member(a, group) and _member(b, group) for group, _ in ALTERNATIVES):
+        return True
+    if (a, b) in POLARITY or (b, a) in POLARITY:
+        return True
+    return _chooses(list(words_before) + [a], len(words_before))
+
+
+def _one_word_swap(text_a, text_b, words_a, words_b):
+    """(word of a, word of b, the words before it in a) when the two texts differ in one word only: written word
+    for word, the same but in one place ("Keep the hero image on the home page" / "... on the about page"); or
+    by their subject words (subject_words), one each way ("Never edit migrations" / "Never edit vendor"). None
+    otherwise, and when the word swapped is no subject word either way ("Don't" / "Never")."""
+    chunks_a, chunks_b = _chunks(text_a), _chunks(text_b)
+    if len(chunks_a) == len(chunks_b):
+        places = [i for i, (x, y) in enumerate(zip(chunks_a, chunks_b)) if x != y]
+        if len(places) == 1:
+            i = places[0]
+            if not subject_words(chunks_a[i]) and not subject_words(chunks_b[i]):
+                return None  # "Don't" / "Never", "always" / "never": no subject word changed
+            return chunks_a[i], chunks_b[i], chunks_a[max(0, i - 3):i]
+    only_a, only_b = words_a - words_b, words_b - words_a
+    if len(only_a) == 1 and len(only_b) == 1:
+        word_a, word_b = next(iter(only_a)), next(iter(only_b))
+        for i, chunk in enumerate(chunks_a):
+            if chunk == word_a or word_a in subject_words(chunk):
+                return word_a, word_b, chunks_a[max(0, i - 3):i]
+        return word_a, word_b, []
+    return None
 
 
 # Tools that stand in for one another: choosing one is choosing against the others. "Use yarn" and "use pnpm" are
@@ -1272,7 +1413,7 @@ def subject(rec):
         tools = {("bash", re.sub(r"(?<!\S)-f(?!\S)", "--force", normalise_tool(":" + c)[1]))
                  for c in enforce.named_commands(rec)}
     return ({normalise_path(p) for p in applies["paths"] if p.strip()}, tools,
-            topic_words(rec["what"] + " " + " ".join(applies["tasks"])))
+            subject_words(rec["what"] + " " + " ".join(applies["tasks"])))
 
 
 def same_subject_score(a, b):
@@ -1302,16 +1443,17 @@ def same_subject_score(a, b):
         threshold = 0.5
     else:
         threshold = 0.6
+    swap = _one_word_swap(a["what"], b["what"], words_a, words_b)
+    if swap:
+        # One word swapped for another. A value swapped is the same subject said again: "Use 2 spaces" -> "Use 4
+        # spaces", "always" -> "never", npm -> pnpm, "use X" -> "use Y". Any other word names another thing:
+        # "never edit migrations" and "never edit vendor", folder-1 and folder-2, the home page and the about
+        # page are records that hold side by side.
+        return 0.5 if _swap_is_a_value(*swap) else 0.0
     shared = words_a & words_b
     smaller = min(len(words_a), len(words_b))
     if not shared or smaller == 0:
         return 0.0
-    if len(words_a - words_b) == 1 and len(words_b - words_a) == 1:
-        # One word swapped for another. "Use npm for installs" -> "use pnpm for installs" is the same choice made
-        # again, and so is "tabs" -> "spaces" for the same file. But "never edit migrations" and "never edit vendor"
-        # are two rules that hold side by side.
-        same_place = bool(paths_a & paths_b)
-        return 0.5 if same_place or {a.get("kind"), b.get("kind")} <= {"decision", "preference"} else 0.0
     score = len(shared) / smaller
     if score < threshold or (len(shared) < 2 and smaller > 2):
         return 0.0

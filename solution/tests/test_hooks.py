@@ -284,6 +284,60 @@ class WrittenNeverRulesTest(WrittenCase):
         log = read(os.path.join(store.memory_dir(self.root), "log.md"))
         self.assertIn("retired %s: CLAUDE.md line 3 was changed or removed" % ids[NPM_LINE], log)
 
+    def test_a_line_put_back_is_enforced_again(self):
+        self.start()
+        first = self.imported()[NPM_LINE]["id"]
+        self.write("CLAUDE.md", "# Project\n\n%s\n- Keep functions short.\n" % GENERATED_LINE)
+        self.start()
+        self.assertEqual(store.get_record(self.root, first)["status"], "retired")
+        self.write("CLAUDE.md", "# Project\n\n%s\n%s\n- Keep functions short.\n" % (NPM_LINE, GENERATED_LINE))
+        out = self.start()
+        again = self.imported()[NPM_LINE]
+        self.assertNotEqual(again["id"], first)
+        self.assertTrue(again["id"].startswith(first))
+        self.assertEqual((again["status"], again["enforce"], again["breaches"]), ("active", "remind", 0))
+        self.assertEqual(store.get_record(self.root, first)["status"], "retired")
+        self.assertIn('Now enforced: CLAUDE.md line 3 "Never run `npm install`"', out)
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.assertIn("re-imported %s" % again["id"], log)
+        self.assertIn("(CLAUDE.md line 3)", log.split("re-imported")[1].splitlines()[0])
+        npm = {"command": "npm install"}
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Bash", npm)["additionalContext"])
+        self.call("post_tool_use.py", "PostToolUse", "Bash", npm)
+        self.assertEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", npm)["permissionDecision"], "deny")
+        # A fourth start imports nothing more; removed and put back again, it comes back once more.
+        self.start()
+        self.assertEqual(len([r for r in store.load_records(self.root) if r["id"].startswith(first)]), 2)
+        self.write("CLAUDE.md", "# Project\n\n%s\n- Keep functions short.\n" % GENERATED_LINE)
+        self.start()
+        self.write("CLAUDE.md", "# Project\n\n%s\n%s\n- Keep functions short.\n" % (NPM_LINE, GENERATED_LINE))
+        self.assertIn("Now enforced", self.start())
+        mine = [r for r in store.load_records(self.root) if r["id"].startswith(first)]
+        self.assertEqual(sorted(r["status"] for r in mine), ["active", "retired", "retired"])
+
+    def test_a_line_whose_record_was_ended_another_way_stays_skipped(self):
+        self.start()
+        rec = self.imported()[NPM_LINE]
+        mine = self.add("Running `npm install` is fine again", kind="decision")
+        store.update_field(self.root, rec["id"], "status", "superseded")
+        store.update_field(self.root, rec["id"], "superseded_by", mine["id"])
+        self.write("CLAUDE.md", "# Project\n\n%s\n- Keep functions short.\n" % GENERATED_LINE)
+        self.start()
+        self.write("CLAUDE.md", "# Project\n\n%s\n%s\n- Keep functions short.\n" % (NPM_LINE, GENERATED_LINE))
+        out = self.start()
+        self.assertNotIn(NPM_LINE, self.imported())
+        self.assertNotIn("Now enforced", out)
+        # Retired by the person (not because the line went): put back, it stays skipped too.
+        self.write("CLAUDE.md", "# Project\n\n- Never run `git stash`\n")
+        self.start()
+        stash = self.imported()["- Never run `git stash`"]
+        store.retire(self.root, stash["id"], "the person retired it")
+        self.write("CLAUDE.md", "# Project\n\n- Keep functions short.\n")
+        self.start()
+        self.write("CLAUDE.md", "# Project\n\n- Never run `git stash`\n")
+        self.assertNotIn("Now enforced", self.start())
+        self.assertNotIn("- Never run `git stash`", self.imported())
+
     def test_a_record_that_already_says_it_imports_nothing(self):
         mine = self.add("Never run `npm install`", kind="rule", why="the lockfile is pnpm's")
         self.start()
@@ -1393,9 +1447,12 @@ class MergedPromptsTest(HookCase):
         out = self.call("post_tool_use.py", "PostToolUse", "Bash", {"command": "git push --force origin HEAD:main"})
         self.assertIn("broke", out["additionalContext"])
         self.assertEqual({w: r["breaches"] for w, r in self.active().items()}, {push: 1, force: 1})
+        # The force-push rule was broken once: a restatement is saved beside it, and does not end it (only
+        # unblock or retire do).
         restated = self.remember("rule", "Never git push --force to main")
-        self.assertIn("replaces", restated)
-        self.assertEqual(set(self.active()), {push, "Never git push --force to main"})
+        self.assertNotIn("now superseded", restated)
+        self.assertIn("/never-say-it-twice:unblock", restated)
+        self.assertEqual(set(self.active()), {push, force, "Never git push --force to main"})
 
     def test_a_scrubbed_decision_stays_and_a_pnpm_decision_does_not_replace_it(self):
         self.remember("decision", "From now on the host comes from NEXT_PUBLIC_SITE=villagesite2026production")
