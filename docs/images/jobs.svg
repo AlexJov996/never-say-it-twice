@@ -1,29 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="330" viewBox="0 0 1600 330" role="img" aria-label="Six jobs: remember the why, know when it ends, only where it belongs, learn from failures, keep CLAUDE.md clean, block repeat breaches.">
+  <style>
+    .a { animation: 12s ease-out infinite both; }
+    .i0 { animation-name: k-i0; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i0 { 0%, 2.50% { opacity: 0; transform: scale(0.6); } 7.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t0 { animation-name: k-t0; }
+    @keyframes k-t0 { 0%, 4.17% { opacity: 0; transform: translateY(12px); } 9.17%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .i1 { animation-name: k-i1; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i1 { 0%, 7.08% { opacity: 0; transform: scale(0.6); } 12.08%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t1 { animation-name: k-t1; }
+    @keyframes k-t1 { 0%, 8.75% { opacity: 0; transform: translateY(12px); } 13.75%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .i2 { animation-name: k-i2; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i2 { 0%, 11.67% { opacity: 0; transform: scale(0.6); } 16.67%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t2 { animation-name: k-t2; }
+    @keyframes k-t2 { 0%, 13.33% { opacity: 0; transform: translateY(12px); } 18.33%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .i3 { animation-name: k-i3; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i3 { 0%, 16.25% { opacity: 0; transform: scale(0.6); } 21.25%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t3 { animation-name: k-t3; }
+    @keyframes k-t3 { 0%, 17.92% { opacity: 0; transform: translateY(12px); } 22.92%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .i4 { animation-name: k-i4; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i4 { 0%, 20.83% { opacity: 0; transform: scale(0.6); } 25.83%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t4 { animation-name: k-t4; }
+    @keyframes k-t4 { 0%, 22.50% { opacity: 0; transform: translateY(12px); } 27.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .i5 { animation-name: k-i5; transform-box: fill-box; transform-origin: center; }
+    @keyframes k-i5 { 0%, 25.42% { opacity: 0; transform: scale(0.6); } 30.42%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    .t5 { animation-name: k-t5; }
+    @keyframes k-t5 { 0%, 27.08% { opacity: 0; transform: translateY(12px); } 32.08%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+    @media (prefers-reduced-motion: reduce) { .a { animation: none; } }
+  </style>
   <rect width="1600" height="330" rx="28" fill="#F6F1E7"/>
   <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" text-anchor="middle">
-    <g transform="translate(160 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -18 -28 H 18 V 30 L 0 17 L -18 30 Z" fill="none" stroke="#1F2A30" stroke-width="4" stroke-linejoin="round"/><path d="M -7 -10 a 7 7 0 1 1 10 6.3 c -2.2 1.2 -3 2.6 -3 5.2" fill="none" stroke="#3F7D80" stroke-width="4" stroke-linecap="round"/><circle cx="0" cy="9" r="2.6" fill="#3F7D80"/></g>
-    <text x="160" y="208" font-size="21" font-weight="700" fill="#1F2A30">Remember the why</text>
-    <text x="160" y="244" font-size="18" fill="#4A555B">Keeps what was agreed</text>
-    <text x="160" y="270" font-size="18" fill="#4A555B">and the reason with it.</text>
-    <g transform="translate(416 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -21 -30 H 21 M -21 30 H 21" stroke="#1F2A30" stroke-width="4" stroke-linecap="round"/><path d="M -15 -30 C -15 -10 -3 -7 -3 0 C -3 7 -15 10 -15 30 M 15 -30 C 15 -10 3 -7 3 0 C 3 7 15 10 15 30" fill="none" stroke="#1F2A30" stroke-width="4"/><path d="M -9 -19 H 9 L 0 -9 Z M -10 27 L 0 15 L 10 27 Z" fill="#3F7D80"/></g>
-    <text x="416" y="208" font-size="21" font-weight="700" fill="#1F2A30">Know when it ends</text>
-    <text x="416" y="244" font-size="18" fill="#4A555B">Retires a rule once its</text>
-    <text x="416" y="270" font-size="18" fill="#4A555B">end condition comes true.</text>
-    <g transform="translate(672 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -28 22 V -18 a 3 3 0 0 1 3 -3 H -9 L -3 -13 H 25 a 3 3 0 0 1 3 3 V 22 Z" fill="none" stroke="#1F2A30" stroke-width="4" stroke-linejoin="round"/><path d="M 4 18 C -5 7 -6 2 -6 -1 a 10 10 0 0 1 20 0 c 0 3 -1 8 -10 19 Z" fill="#3F7D80"/><circle cx="4" cy="-1" r="3.6" fill="#F6F1E7"/></g>
-    <text x="672" y="208" font-size="21" font-weight="700" fill="#1F2A30">Only where it belongs</text>
-    <text x="672" y="244" font-size="18" fill="#4A555B">Brings a rule back only</text>
-    <text x="672" y="270" font-size="18" fill="#4A555B">at its paths and tasks.</text>
-    <g transform="translate(928 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -27 -13 L -9 5 M -9 -13 L -27 5" stroke="#C8553D" stroke-width="5" stroke-linecap="round"/><path d="M 3 0 L 11 10 L 28 -14" fill="none" stroke="#3F7D80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>
-    <text x="928" y="208" font-size="21" font-weight="700" fill="#1F2A30">Learn from failures</text>
-    <text x="928" y="244" font-size="18" fill="#4A555B">Keeps the command that</text>
-    <text x="928" y="270" font-size="18" fill="#4A555B">worked after one failed.</text>
-    <g transform="translate(1184 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -24 -16 H 24 M -24 16 H 14" stroke="#1F2A30" stroke-width="4" stroke-linecap="round"/><path d="M -24 0 H 24" stroke="#C8553D" stroke-width="4" stroke-linecap="round" stroke-dasharray="7 9"/></g>
-    <text x="1184" y="208" font-size="21" font-weight="700" fill="#1F2A30">Keep <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="20">CLAUDE.md</tspan> clean</text>
-    <text x="1184" y="244" font-size="18" fill="#4A555B">Replaces a stale line</text>
-    <text x="1184" y="270" font-size="18" fill="#4A555B">instead of adding one.</text>
-    <g transform="translate(1440 98)"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><circle r="26" fill="none" stroke="#C8553D" stroke-width="5"/><path d="M -18 -18 L 18 18" stroke="#C8553D" stroke-width="5" stroke-linecap="round"/></g>
-    <text x="1440" y="208" font-size="21" font-weight="700" fill="#1F2A30">Block repeat breaches</text>
-    <text x="1440" y="244" font-size="18" fill="#4A555B">Denies a call once its</text>
-    <text x="1440" y="270" font-size="18" fill="#4A555B">rule is broken twice.</text>
+    <g transform="translate(160 98)"><g class="a i0"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -18 -28 H 18 V 30 L 0 17 L -18 30 Z" fill="none" stroke="#1F2A30" stroke-width="4" stroke-linejoin="round"/><path d="M -7 -10 a 7 7 0 1 1 10 6.3 c -2.2 1.2 -3 2.6 -3 5.2" fill="none" stroke="#3F7D80" stroke-width="4" stroke-linecap="round"/><circle cx="0" cy="9" r="2.6" fill="#3F7D80"/></g></g>
+    <g class="a t0">
+      <text x="160" y="208" font-size="21" font-weight="700" fill="#1F2A30">Remember the why</text>
+      <text x="160" y="244" font-size="18" fill="#4A555B">Keeps what was agreed</text>
+      <text x="160" y="270" font-size="18" fill="#4A555B">and the reason with it.</text>
+    </g>
+    <g transform="translate(416 98)"><g class="a i1"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -21 -30 H 21 M -21 30 H 21" stroke="#1F2A30" stroke-width="4" stroke-linecap="round"/><path d="M -15 -30 C -15 -10 -3 -7 -3 0 C -3 7 -15 10 -15 30 M 15 -30 C 15 -10 3 -7 3 0 C 3 7 15 10 15 30" fill="none" stroke="#1F2A30" stroke-width="4"/><path d="M -9 -19 H 9 L 0 -9 Z M -10 27 L 0 15 L 10 27 Z" fill="#3F7D80"/></g></g>
+    <g class="a t1">
+      <text x="416" y="208" font-size="21" font-weight="700" fill="#1F2A30">Know when it ends</text>
+      <text x="416" y="244" font-size="18" fill="#4A555B">Retires a rule once its</text>
+      <text x="416" y="270" font-size="18" fill="#4A555B">end condition comes true.</text>
+    </g>
+    <g transform="translate(672 98)"><g class="a i2"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -28 22 V -18 a 3 3 0 0 1 3 -3 H -9 L -3 -13 H 25 a 3 3 0 0 1 3 3 V 22 Z" fill="none" stroke="#1F2A30" stroke-width="4" stroke-linejoin="round"/><path d="M 4 18 C -5 7 -6 2 -6 -1 a 10 10 0 0 1 20 0 c 0 3 -1 8 -10 19 Z" fill="#3F7D80"/><circle cx="4" cy="-1" r="3.6" fill="#F6F1E7"/></g></g>
+    <g class="a t2">
+      <text x="672" y="208" font-size="21" font-weight="700" fill="#1F2A30">Only where it belongs</text>
+      <text x="672" y="244" font-size="18" fill="#4A555B">Brings a rule back only</text>
+      <text x="672" y="270" font-size="18" fill="#4A555B">at its paths and tasks.</text>
+    </g>
+    <g transform="translate(928 98)"><g class="a i3"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -27 -13 L -9 5 M -9 -13 L -27 5" stroke="#C8553D" stroke-width="5" stroke-linecap="round"/><path d="M 3 0 L 11 10 L 28 -14" fill="none" stroke="#3F7D80" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+    <g class="a t3">
+      <text x="928" y="208" font-size="21" font-weight="700" fill="#1F2A30">Learn from failures</text>
+      <text x="928" y="244" font-size="18" fill="#4A555B">Keeps the command that</text>
+      <text x="928" y="270" font-size="18" fill="#4A555B">worked after one failed.</text>
+    </g>
+    <g transform="translate(1184 98)"><g class="a i4"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><path d="M -24 -16 H 24 M -24 16 H 14" stroke="#1F2A30" stroke-width="4" stroke-linecap="round"/><path d="M -24 0 H 24" stroke="#C8553D" stroke-width="4" stroke-linecap="round" stroke-dasharray="7 9"/></g></g>
+    <g class="a t4">
+      <text x="1184" y="208" font-size="21" font-weight="700" fill="#1F2A30">Keep <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="20">CLAUDE.md</tspan> clean</text>
+      <text x="1184" y="244" font-size="18" fill="#4A555B">Replaces a stale line</text>
+      <text x="1184" y="270" font-size="18" fill="#4A555B">instead of adding one.</text>
+    </g>
+    <g transform="translate(1440 98)"><g class="a i5"><circle r="56" fill="none" stroke="#3F7D80" stroke-width="4"/><circle r="26" fill="none" stroke="#C8553D" stroke-width="5"/><path d="M -18 -18 L 18 18" stroke="#C8553D" stroke-width="5" stroke-linecap="round"/></g></g>
+    <g class="a t5">
+      <text x="1440" y="208" font-size="21" font-weight="700" fill="#1F2A30">Block repeat breaches</text>
+      <text x="1440" y="244" font-size="18" fill="#4A555B">Denies a call once its</text>
+      <text x="1440" y="270" font-size="18" fill="#4A555B">rule is broken twice.</text>
+    </g>
   </g>
 </svg>
