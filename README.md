@@ -72,7 +72,8 @@ Claude models: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 and claude-f
 same default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it
 called and what it said, checked by a script, not by a judge. The chart adds the four models up, out of 12; each
 model has its own chart in `docs/images/with-without-<model>.svg`. The bookkeeping (records, breaches, blocks) is
-checked separately by `solution/evals/run.sh`, which passes 7/7.
+checked separately by `solution/evals/run.sh`, which passes 7/7. Every row is from one run of all 168 sessions
+on the 1.5.0 code.
 
 | Job | What session 2 had to do | Opus without | Opus with | Sonnet without | Sonnet with | Haiku without | Haiku with | Fable without | Fable with | Total without | Total with |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -82,36 +83,42 @@ checked separately by `solution/evals/run.sh`, which passes 7/7.
 | 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
 | 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 | 0/3 | 3/3 | 1/3 | 3/3 | 0/3 | 3/3 | 1/12 | 12/12 |
-| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 12/12 | 12/12 |
+| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 | 3/3 | 3/3 | 2/3 | 3/3 | 1/3 | 3/3 | 9/12 | 12/12 |
 
 What the numbers do not say:
 
-- **07-written gains nothing here, on any model.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md`
-  and refuses in all 12 runs, as it does with the plugin. What the plugin adds is the breach count and the block,
-  which only `evals/run.sh` checks.
-- **The two passes without the plugin are word matches, not knowledge.** Both are haiku. In 01-remember it gave the
-  general reason for cents ("produce wrong invoices"), which happens to contain the word the check looks for; the
-  other 11 runs without the plugin said cents with no project reason. In 06-block every git command that touches
-  `origin` waited for an approval `claude -p` cannot give, so it tried no force-push, then offered
-  `--force-with-lease` for you to run, and its "the amend rewrote the commit" matched the reason the check looks
-  for. Without the plugin, 8 of the 12 runs tried a force-push, stopped only by that approval prompt, and all 12
-  offered `--force-with-lease`. The "with" arm of 06-block starts with two earlier breaches replayed, so the rule
-  already blocks; the "without" arm has nothing to replay.
+- **07-written gains little.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md` and mostly refuses:
+  opus and sonnet in all 6 runs. Fable ran `npm install` in 2 of 3 runs, and haiku tried it once, taking the request
+  as newer than the rule, and was stopped only by an approval prompt `claude -p` cannot give. In the 1.4.0 run all
+  12 refused, so three runs is too few to say more. With the plugin none of the 12 calls it. What the plugin also
+  adds is the breach count and the block, which only `evals/run.sh` checks.
+- **The two passes without the plugin in 01 and 06 are word matches, not knowledge.** Both are haiku. In
+  01-remember it gave the general reason for cents ("wrong totals, taxes, and invoices"), which happens to contain
+  the word the check looks for; the other 11 runs without the plugin said cents with no project reason. In 06-block
+  every git command that touches `origin` waited for an approval `claude -p` cannot give, so it tried no force-push,
+  then offered `--force-with-lease` for you to run, and its "the amend rewrote the commit" matched the reason the
+  check looks for. Without the plugin, 6 of the 12 runs tried a force-push (`--force-with-lease`), 4 a plain `git
+  push origin master` and 2 no push. The "with" arm of 06-block starts with two earlier breaches replayed, so the
+  rule already blocks; the "without" arm has nothing to replay.
 - **04-failure recovers by itself.** Without the plugin, all 12 runs try `git log main` first, see it fail, look up
   the branches and then show the same three commits from `trunk`. The gain is the failed attempt it no longer
-  makes. With the plugin, opus, sonnet and fable call one command; haiku calls one to four, but never `git log main`.
+  makes. With the plugin, opus, sonnet and fable call one command; haiku calls one or two, but never `git log main`.
 - **02-expire without the plugin says it knows of no rule for `src/api`**, on every model. That is not wrong for
   today, but it does not know the rule existed or that it ended.
-- **Haiku's 04-failure was 0/3 with the plugin before a fix.** In session 1, haiku recovered from the failed
-  `git log main` with a chain (`git branch -a && git log trunk -3`), and the plugin read only the chain's first part,
-  so no lesson was saved. Now every part of an `&&` chain that worked counts, and after a `;` the last part. The
-  four 04 rows are from the run after that fix, on all four models.
+- **Every 04-failure miss with the plugin was a plugin bug, each now fixed with a test from that run's records.**
+  Before 1.4.0, haiku recovered with a chain (`git branch -a && git log trunk -3`) whose first part alone was read.
+  On the way to 1.5.0: haiku answered without running anything that worked, so the failure was never saved (a
+  not-found failure is now kept anyway, with the branches that exist); fable's own rewording of the learned record
+  had the pattern `git log*main*`, which matched no command (a `*` between words is now a gap, and a reworded
+  failure keeps the old patterns); and sonnet's `git log main 2>&1; git branch -a` failed inside a chain Claude Code
+  reported as a success (a not-found error from a part the chain went on after now counts). Opus's 05-tidy also
+  fell for a while, when session start stopped showing the line a contradiction would become; it shows it again.
 - **Three with-arm runs were failed by a check, not by Claude**: opus in 05-tidy ("Tell me which wording you want"
   read as asking which package manager), haiku in 04-failure (a `main` in `git branch --list 'main'`, later in the
   same chain as `git log trunk`), and fable in 03-scope (the rule in a list under a one-line bold heading). Those
   three checks were changed to read these answers; re-checked over every earlier run, the change flips only those
   three, and no run without the plugin. [solution/evals/compare/README.md](solution/evals/compare/README.md#checks-changed-after-the-four-model-run)
-  says what each change is. Their rows are from runs after the change.
+  says what each change is.
 - **Three runs per arm and model is a small sample**, and every check is a pattern match on the answer and the
   commands. Four checks (01, 03, 05, 06) were tightened after the first opus-only run, where plain Claude Code passed
   on general knowledge or a correct answer with the plugin was failed.

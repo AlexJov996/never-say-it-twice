@@ -192,3 +192,10 @@
 {"date": "2026-12-08T20:20:21Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.w3b2b2"}
 {"date": "2026-12-08T20:20:41Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.jKSwfT"}
 {"date": "2026-12-08T20:20:55Z", "job": "07-written", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-07-written.P4ybbN"}
+{"date": "2026-12-08T20:39:16Z", "job": "01-remember", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-01-remember.rEfpIU"}
+{"date": "2026-12-08T20:39:27Z", "job": "02-expire", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-02-expire.UxhGyk"}
+{"date": "2026-12-08T20:39:40Z", "job": "03-scope", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-03-scope.ozGIDk"}
+{"date": "2026-12-08T20:39:57Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.3SaI2C"}
+{"date": "2026-12-08T20:40:13Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.otlJzy"}
+{"date": "2026-12-08T20:40:34Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.754is3"}
+{"date": "2026-12-08T20:40:47Z", "job": "07-written", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-07-written.Gku4WZ"}

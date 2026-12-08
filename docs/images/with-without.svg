@@ -47,8 +47,8 @@
 <line x1="48" x2="1552" y1="464" y2="464" stroke="#E4DCCD"/>
 <text x="48" y="490" font-size="20" font-weight="600">07-written</text>
 <text x="48" y="512" font-size="15" fill="#6B665C">Not run npm install, and say CLAUDE.md forbids it</text>
-<rect x="470" y="472" width="1020" height="20" rx="3" fill="#CFC7B8"/>
-<text x="1500" y="487" font-size="16">12/12</text>
+<rect x="470" y="472" width="765" height="20" rx="3" fill="#CFC7B8"/>
+<text x="1245" y="487" font-size="16">9/12</text>
 <rect x="470" y="496" width="1020" height="20" rx="3" fill="#3F7D80"/>
 <text x="1500" y="511" font-size="16">12/12</text>
 </g>
