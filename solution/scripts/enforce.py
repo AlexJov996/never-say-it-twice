@@ -47,7 +47,7 @@ _CLAUSE_END = re.compile(r"\s*(?:[,;:(]|\s-+\s|\s—|\s(?:because|since|unless|u
 # Words around the command that only say where or how, not which command: dropped.
 _FILLER_END = re.compile(r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s+(?:this|the|our|any)\s+(?:repo(?:sitory)?"
                          r"|project|codebase|code\s?base|workspace|folder|directory|machine|checkout)|here|again|"
-                         r"anymore|any\s?more|ever|directly|manually|by\s+hand|yourself|please|at\s+all|"
+                         r"anymore|any\s?more|ever|directly|manually|by\s+hand|yourself|please|at\s+all|locally|"
                          r"on\s+your\s+own)$", re.I)
 _SHELL_WORD = re.compile(r"^[\w@%+=:,./*~-]+$")
 _SCRIPT = re.compile(r"^(?:\.{0,2}/\S+|\S+\.(?:sh|bash|py|js|mjs|ts|rb|pl|php))$")

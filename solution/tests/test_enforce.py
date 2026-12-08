@@ -267,6 +267,7 @@ class ImpliedCommandTest(unittest.TestCase):
             ("Never git push --force", ["git push --force"]),
             ("Never use npm, use pnpm", ["npm"]),
             ("Stop using yarn here", ["yarn"]),
+            ("Stop running pnpm build locally", ["pnpm build"]),
             ("Never run git stash or git reset --hard", ["git stash", "git reset --hard"]),
             ("Never ever run docker compose down directly", ["docker compose down"]),
             ("Do not run make deploy-prod by hand", ["make deploy-prod"]),

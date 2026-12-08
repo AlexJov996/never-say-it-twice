@@ -74,7 +74,16 @@ _NOT_A_DECISION = re.compile(
 _CAUSAL = re.compile(
     r"\b(?:break|breaks|broke|broken|fail|fails|failed|failing|crash|crashes|crashed|is|are|was|were|cause|causes|"
     r"caused|won'?t|can'?t|doesn'?t|isn'?t|aren'?t|makes?|made|needs?|requires?|slows?|keeps?|leaks?|"
-    r"conflicts?|corrupts?|times? out|(?:re|over)writes?|(?:re|over)written|deletes?|deleted|loses?|lost|wipes?|resets?)\b", _I)
+    r"conflicts?|corrupts?|times? out|(?:re|over)writes?|(?:re|over)written|deletes?|deleted|loses?|lost|wipes?|resets?|"
+    r"takes?|took|costs?|wastes?|wasted|hangs?|hung|duplicates?)\b", _I)
+# A clause after a comma that points back at what was just said ("..., it takes 10 minutes", "..., they're
+# generated", "..., which the build overwrites") explains it: it is the reason, whatever its verb.
+_EXPLAINING_CLAUSE = re.compile(
+    r"^(?:it|it'?s|they|they'?re|that'?s|that is|this is|which|"  # English
+    r"to|ono|to je|"  # Serbian
+    r"es|das|das ist|"  # German
+    r"eso|esto|"  # Spanish
+    r"[çc]a|cela|c'est|il|ils|elle|elles)(?=\s)", _I)  # French
 _REASON_WORDS = (r"because|since|so that|due to|otherwise|jer|zato (?:što|sto)|po[šs]to|budu[ćc]i da|јер|зато што|"
                  r"пошто|будући да|weil|denn|porque|ya que|puesto que|dado que|parce qu(?:e|')|puisque|"
                  r"[ée]tant donn[ée] que")
@@ -145,14 +154,16 @@ def kind_of(sentence):
 
 
 def split_reason(sentence):
-    """("Use pnpm", "npm's lockfile breaks CI") from "we decided to use pnpm, npm's lockfile breaks CI"."""
+    """("Use pnpm", "npm's lockfile breaks CI") from "we decided to use pnpm, npm's lockfile breaks CI", and
+    ("Stop running pnpm build locally", "it takes 10 minutes...") from "stop running pnpm build locally, it takes
+    10 minutes...": a reason word, else a clause after a comma that says what goes wrong or points back at the rule."""
     s = sentence.strip().rstrip(".!")
     m = _REASON_WORD.search(s)
     if m and m.start() > 0:
         return s[: m.start()].strip(" ,;-"), s[m.end():].strip()
     for m in reversed(list(re.finditer(r"\s*(?:[,;:]|\s-+|\s—)\s+", s))):
         head, tail = s[: m.start()].strip(), s[m.end():].strip()
-        if head and tail and _CAUSAL.search(tail) and kind_of(head + " x"):
+        if head and tail and (_CAUSAL.search(tail) or _EXPLAINING_CLAUSE.match(tail)) and kind_of(head + " x"):
             return head, tail
     return s, ""
 

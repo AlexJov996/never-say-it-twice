@@ -387,6 +387,22 @@ class DecisionsTest(unittest.TestCase):
                 ("decision", "Use tabs not spaces in the Makefile", "make needs them"),
             "I'd prefer short commit messages": ("preference", "I'd prefer short commit messages", ""),
             "Don't push to main. Because CI deploys it.": ("rule", "Don't push to main", "CI deploys it"),
+            # a comma clause that points back at the rule is its reason, whatever its verb
+            "stop running pnpm build locally, it takes 10 minutes and vercel does it anyway":
+                ("rule", "Stop running pnpm build locally", "it takes 10 minutes and vercel does it anyway"),
+            "Never edit dist/ by hand, it's generated on deploy": ("rule", "Never edit dist/ by hand",
+                                                                   "it's generated on deploy"),
+            "Always run the e2e suite before merging, they catch what unit tests miss":
+                ("rule", "Always run the e2e suite before merging", "they catch what unit tests miss"),
+            "Never touch config/legacy.yml, which the old cron still reads":
+                ("rule", "Never touch config/legacy.yml", "which the old cron still reads"),
+            "Stop running pnpm build locally. It takes 10 minutes.":
+                ("rule", "Stop running pnpm build locally", "It takes 10 minutes"),
+            # a comma clause that is part of the rule stays in it
+            "Use pnpm, not npm": ("decision", "Use pnpm, not npm", ""),
+            "Always run make check, then push": ("rule", "Always run make check, then push", ""),
+            "Never deploy on Fridays, this repo or the api": ("rule", "Never deploy on Fridays, this repo or the api",
+                                                             ""),
         }
         for text, want in cases.items():
             with self.subTest(text):
@@ -406,6 +422,8 @@ class DecisionsTest(unittest.TestCase):
             "Од сада увек покрећемо линтер пре комита, јер CI пада без њега.": (
                 "rule", "Увек покрећемо линтер пре комита", "CI пада без њега"),
             "Koristimo pnpm, ne npm": ("decision", "Koristimo pnpm, ne npm", ""),
+            "Od sada ne pokrećemo build lokalno, to traje 10 minuta": (
+                "rule", "Ne pokrećemo build lokalno", "to traje 10 minuta"),
             "Radije bih kratke commit poruke": ("preference", "Radije bih kratke commit poruke", ""),
             # German
             "Von nun an committen wir nie direkt auf main, weil CI dort deployt.": (
@@ -415,6 +433,8 @@ class DecisionsTest(unittest.TestCase):
             "Wir haben uns für pnpm entschieden, weil npm die CI kaputt macht.": (
                 "decision", "Wir haben uns für pnpm entschieden", "npm die CI kaputt macht"),
             "Ich bevorzuge kurze Commit-Nachrichten": ("preference", "Ich bevorzuge kurze Commit-Nachrichten", ""),
+            "Von nun an bauen wir nie lokal, das dauert zehn Minuten": (
+                "rule", "Bauen wir nie lokal", "das dauert zehn Minuten"),
             # Spanish
             "A partir de ahora no tocamos los archivos generados porque el build los sobrescribe.": (
                 "rule", "No tocamos los archivos generados", "el build los sobrescribe"),
