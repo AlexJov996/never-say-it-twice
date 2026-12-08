@@ -99,7 +99,11 @@ followed, such a failure is kept anyway while the thing is still missing, with w
 here: there is no branch or revision `main` here (branches: trunk)", or "(scripts: check:links, test)". A working
 form found later replaces that record. Any other failure (a failing test, a build error) waits for a working form
 as before. A pattern skips options and keeps what the command is about: `git log -3 --format=%h main --` is `git log
-main`, so it covers the same mistake written with other options and never `git log -3 trunk`.
+main`, so it covers the same mistake written with other options and never `git log -3 trunk`. When Claude or you
+reword a failure record, the new one keeps the old one's command patterns as well, so it still comes back before
+the same command; a rule that replaces a rule keeps only its own, since it may narrow what it forbids. In any Bash
+pattern a `*` between two words is the gap between them, as in Claude Code's permission rules: `git log*main*` is
+`git log main*` (a word with `.` or `/` stays a file glob).
 
 A command that repeats a known failure is denied before it runs, but only when the plugin checks, right then, that
 what it needs is still missing: the branch or revision (`git rev-parse`), the file, the package script

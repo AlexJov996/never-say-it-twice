@@ -565,6 +565,23 @@ def _words_match(pattern_words, words):
     return True
 
 
+# A "*" inside a word, between a word and another word: "git log*main*" is "git log main*". People and Claude
+# write Bash patterns as Claude Code's permission globs, where "*" spans spaces; here a pattern is words. A word
+# with "." or "/" is a file glob and stays whole ("a*b.ts", "src/**/x.ts").
+_STAR_GAP = re.compile(r"(?<=[\w-])\*+(?=[\w-])")
+
+
+def split_pattern(pattern):
+    """A Bash pattern as words, with a "*" between two words read as the gap between them (_STAR_GAP)."""
+    words = []
+    for word in pattern.split():
+        if "." in word or "/" in word:
+            words.append(word)
+        else:
+            words.extend(w for w in _STAR_GAP.sub(" ", word).split())
+    return words
+
+
 def _command_match(pattern, command, root=None):
     """Deterministic match of a pattern like "git push --force*" against a command line. The pattern's leading
     words (the program and its subcommands, up to the first one starting with "-") must be the command's first
@@ -579,7 +596,7 @@ def _command_match(pattern, command, root=None):
     leading + is --force). A package script is every way to run it, and what it runs, per the package.json at
     root (by default the project's): "pnpm db:push" also matches "npm run db:push" and "npx prisma db push" when
     the script is "prisma db push", and the other way round."""
-    pattern_words = pattern.split()
+    pattern_words = split_pattern(pattern)
     if pattern_words and pattern_words[-1] == "*":
         pattern_words = pattern_words[:-1]
     if not pattern_words:

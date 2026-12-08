@@ -464,7 +464,8 @@ def _command_patterns(rec):
     for pattern in (rec.get("applies") or {}).get("tools") or []:
         name, sep, rest = pattern.partition(":")
         if name.strip().lower() == "bash" and sep:
-            patterns.append(rest)
+            import scopes  # scopes imports store: imported here, when it is needed
+            patterns.append(" ".join(scopes.split_pattern(rest)))
     if patterns or rec.get("kind") == "failure":
         return patterns
     import enforce  # enforce imports store: imported here, when it is needed
@@ -757,8 +758,31 @@ def import_record(root, rec, note=""):
         return rec
 
 
+def _carry_failure_patterns(root, rec, olds):
+    """A failure record that rewords an older failure keeps the older one's Bash patterns as well: they are what
+    brought it back before the same command (and what a repeat is checked against), and a rewording, by Claude or
+    by the person, may name the command another way. A rule never gets them: it may narrow what it forbids."""
+    if rec.get("kind") != "failure":
+        return
+    import scopes  # scopes imports store: imported here, when it is needed
+    tools = list(rec["applies"].get("tools") or [])
+    seen = {" ".join(scopes.split_pattern(t)) for t in tools}
+    for old in olds:
+        if old.get("kind") != "failure":
+            continue
+        for tool in (old.get("applies") or {}).get("tools") or []:
+            name, sep, rest = tool.partition(":")
+            if name.strip().lower() == "bash" and sep and " ".join(scopes.split_pattern(tool)) not in seen:
+                tools.append(tool)
+                seen.add(" ".join(scopes.split_pattern(tool)))
+    if tools != list(rec["applies"].get("tools") or []):
+        rec["applies"]["tools"] = tools
+        rec.update(write_record(root, rec))
+
+
 def _supersede(root, rec, olds, event):
     """Log the new record ("added ... replaces X") and mark each old one superseded by it ("superseded X by Y")."""
+    _carry_failure_patterns(root, rec, olds)
     note = "%s: %s" % (rec["kind"], rec["what"])
     if olds:
         note += " (replaces %s)" % ", ".join(o["id"] for o in olds)

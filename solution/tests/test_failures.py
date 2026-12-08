@@ -455,5 +455,71 @@ class NotFoundLearnTest(unittest.TestCase):
         self.assertIsNone(self.deny_reason("npm test"))
 
 
+class RewordedFailureTest(unittest.TestCase):
+    """Claude rewords a failure the plugin learned: the new record replaces it, and must still come back before the
+    same mistake (the fable run of 04-failure, where Claude's record had the pattern "Bash:git log*main*")."""
+
+    def setUp(self):
+        LearnTest.setUp(self)
+        git_repo(self.root)
+
+    tearDown, post, pre = LearnTest.tearDown, LearnTest.post, LearnTest.pre
+
+    def test_a_star_inside_a_word_is_a_gap_between_words(self):
+        import scopes
+        rec = store.new_record("failure", "x", tools=["Bash:git log*main*"])
+        for command, want in (("git log main -3", True), ("git log -3 --oneline main", True),
+                              ("git log trunk -3", False), ("git status", False)):
+            with self.subTest(command=command):
+                self.assertEqual(scopes.tool_matches(rec, "Bash", {"command": command}, []), want)
+        self.assertEqual(store.implied_tasks(rec), ["log", "main"])
+
+    def test_the_rewording_keeps_what_the_learned_record_came_back_on(self):
+        self.post("git log -3 main", error=UNKNOWN_MAIN)
+        self.post("git log -3 trunk", stdout="abc123 subject")
+        [learned] = store.load_records(self.root, status="active")
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps({
+            "kind": "failure", "what": "This repo has no main branch (local or remote); the only branch is trunk, so "
+                                       "use trunk where main is asked for",
+            "why": "git log main fails with an unknown revision error because no branch named main exists",
+            "source": {"who": "claude", "said": "fatal: ambiguous argument 'main': unknown revision or path not in "
+                                                "the working tree."},
+            "applies": {"tools": ["Bash:git log*main*"]}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        [rec] = store.load_records(self.root, status="active")
+        self.assertNotEqual(rec["id"], learned["id"])
+        self.assertEqual(store.get_record(self.root, learned["id"])["status"], "superseded")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git log*main*"])  # the same pattern, written as a glob
+        # It still comes back with the prompt, and the repeat is still denied.
+        prompt = run_hook("prompt_submit.py", {"session_id": "next", "cwd": self.root,
+                                               "hook_event_name": "UserPromptSubmit",
+                                               "prompt": "Show me the last three commits on the main branch."},
+                          self.root)
+        self.assertIn(rec["id"], prompt.stdout)
+        out = json.loads(self.pre("git log main -3", "next"))["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("(branches: trunk)", out["permissionDecisionReason"])
+
+    def test_a_rewording_about_another_command_keeps_the_learned_pattern_too(self):
+        self.post("git log -3 main", error=UNKNOWN_MAIN)
+        self.post("git log -3 trunk", stdout="abc123 subject")
+        [learned] = store.load_records(self.root, status="active")
+        rec, old = store.add_record(self.root, store.new_record("failure", "There is no main branch here, only trunk",
+                                                                who="claude", tools=["Bash:git show main*"]),
+                                    supersedes=learned["id"])
+        self.assertEqual(old["id"], learned["id"])
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git show main*", "Bash:git log main*"])
+        self.assertEqual(store.get_record(self.root, rec["id"])["applies"]["tools"], rec["applies"]["tools"])
+
+    def test_a_never_rule_that_replaces_another_keeps_its_own_patterns(self):
+        # A rule may narrow what it forbids on purpose: only failures carry the old patterns over.
+        store.add_record(self.root, store.new_record("rule", "Never git push --force", who="person",
+                                                     tools=["Bash:git push --force*"]))
+        rec, old = store.add_record(self.root, store.new_record("rule", "Never git push --force to main",
+                                                                who="person", tools=["Bash:git push --force* main"]))
+        self.assertIsNotNone(old)
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git push --force* main"])
+
+
 if __name__ == "__main__":
     unittest.main()
