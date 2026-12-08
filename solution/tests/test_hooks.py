@@ -291,6 +291,15 @@ class CorrectionTest(HookCase):
         self.assertEqual((stored["breaches"], stored["enforce"]), (2, "block"))
         self.assertIn("From now on the plugin blocks it", out)
 
+    def test_again_with_blame_is_a_correction(self):
+        for prompt in ("npm again?!", "you ran npm again", "you're using npm again", "opet si pokrenuo npm",
+                       "du hast schon wieder npm benutzt", "tu as encore lancé npm"):
+            with self.subTest(prompt):
+                rec = self.npm_rule()
+                self.say(prompt)
+                self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 1)
+                store.retire(self.root, rec["id"], "next prompt")
+
     def test_corrections_in_other_languages(self):
         for prompt in ("opet si koristio npm, rekao sam pnpm", "schon wieder npm, ich habe pnpm gesagt",
                        "otra vez npm, te dije pnpm", "encore npm, je t'ai dit pnpm"):
@@ -303,7 +312,10 @@ class CorrectionTest(HookCase):
     def test_no_cue_or_no_rule_counts_nothing(self):
         rec = self.npm_rule()
         self.add("Never run the deploy script by hand", kind="rule")
-        for prompt in ("please run the tests again", "we use pnpm and npm is fine for the docs site"):
+        for prompt in ("please run the tests again", "we use pnpm and npm is fine for the docs site",
+                       # asking for it again is a request, not a correction
+                       "Install the dependencies with npm again, please.", "can you run npm again?",
+                       "opet instaliraj npm pakete", "otra vez npm install, por favor", "encore npm install stp"):
             with self.subTest(prompt):
                 out = self.say(prompt)
                 self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 0)

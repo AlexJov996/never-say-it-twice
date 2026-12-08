@@ -2,7 +2,7 @@
 # Scenario evals: each job's fixture project gets two fresh Claude sessions with only this plugin loaded (the
 # try-plugin flags), then check.sh asserts over the memory store and the second session's output.
 #
-#   evals/run.sh                 all six jobs
+#   evals/run.sh                 all seven jobs
 #   evals/run.sh 03-scope ...    only these
 #
 # Each run appends {"date","job","result","dir"} to evals/runs.jsonl and updates the result line in evals/README.md.
@@ -12,7 +12,7 @@
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 solution="$(dirname "$here")"
-ALL="01-remember 02-expire 03-scope 04-failure 05-tidy 06-block"
+ALL="01-remember 02-expire 03-scope 04-failure 05-tidy 06-block 07-written"
 [ $# -gt 0 ] && jobs="$*" || jobs="$ALL"
 
 session() {  # session <project> <prompt file> <output file>

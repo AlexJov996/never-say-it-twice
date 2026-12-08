@@ -58,11 +58,27 @@ def claude_md_instruction():
 
 # The person saying a rule was broken, in English, Serbian (Latin, Cyrillic), German, Spanish and French.
 CORRECTION_CUE = re.compile(
-    r"(?<!\w)(?:again|i\s+told\s+you|i\s+(?:'ve|have)?\s*said|we\s+(?:agreed|said)|stop\s+doing|how\s+many\s+times|"
-    r"opet|rekao\s+sam|rekla\s+sam|rekli\s+smo|dogovorili\s+smo|опет|рекао\s+сам|рекла\s+сам|рекли\s+смо|"
-    r"schon\s+wieder|ich\s+hab(?:e|')?\s+(?:(?:dir|euch|es|das)\s+)?(?:doch\s+)?(?:\S+\s+){0,4}gesagt|wir\s+haben\s+gesagt|"
-    r"otra\s+vez|te\s+(?:lo\s+)?dije|os\s+dije|ya\s+dijimos|encore|je\s+(?:te\s+l'|t'|vous\s+)ai\s+dit|"
-    r"on\s+a\s+dit)(?!\w)", re.I)
+    r"(?<!\w)(?:i\s+told\s+you|i\s+(?:'ve|have)?\s*said|we\s+(?:agreed|said)|stop\s+doing|how\s+many\s+times|"
+    r"rekao\s+sam|rekla\s+sam|rekli\s+smo|dogovorili\s+smo|рекао\s+сам|рекла\s+сам|рекли\s+смо|"
+    r"ich\s+hab(?:e|')?\s+(?:(?:dir|euch|es|das)\s+)?(?:doch\s+)?(?:\S+\s+){0,4}gesagt|wir\s+haben\s+gesagt|"
+    r"te\s+(?:lo\s+)?dije|os\s+dije|ya\s+dijimos|je\s+(?:te\s+l'|t'|vous\s+)ai\s+dit|on\s+a\s+dit)(?!\w)", re.I)
+# "Again" says a rule was broken only with someone to blame: "you ran npm again", "npm again?!", "opet si",
+# "du hast schon wieder", "tu as encore". "Install it with npm again, please" asks for it; it corrects nothing.
+AGAIN_CUE = re.compile(r"(?<!\w)(?:again|opet|опет|schon\s+wieder|otra\s+vez|encore)(?!\w)", re.I)
+_BLAME = re.compile(r"(?<!\w)(?:you(?:'ve|'re)?|si|ste|си|сте|du|hast|habt|has|habéis|tu|t'as|vous\s+avez)(?!\w)|[!?]\s*$",
+                    re.I)
+_REQUEST = re.compile(r"(?<!\w)(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|molim|bitte|por\s+favor|"
+                      r"s'il\s+(?:te|vous)\s+pla[îi]t|stp|svp)(?!\w)", re.I)
+
+
+def is_correction(prompt):
+    """True when prompt says a rule was broken: "I told you ...", or "again" with someone to blame and no request."""
+    prompt = prompt or ""
+    if CORRECTION_CUE.search(prompt):
+        return True
+    return bool(AGAIN_CUE.search(prompt) and _BLAME.search(prompt) and not _REQUEST.search(prompt))
+
+
 # Words of the cue itself, or that say what was done rather than what about: they never make a prompt fit a rule.
 _CUE_WORDS = frozenset("""
     told said say saying agreed many time run ran edit edited change changed file thing again wieder schon ich habe
@@ -73,7 +89,7 @@ _CUE_WORDS = frozenset("""
 
 def corrected_rule(root, prompt):
     """The one active never-rule a correction in prompt is about, or None."""
-    if not CORRECTION_CUE.search(prompt or ""):
+    if not is_correction(prompt):
         return None
     words = store.topic_words(prompt) - _CUE_WORDS
     scored = []

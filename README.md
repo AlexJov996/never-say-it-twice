@@ -55,7 +55,8 @@ the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turn
 A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
 `tee`, `cp`, `mv`, `rm` or `touch` there count, while `cat`, `grep` or `git diff` only read and count nothing.
 Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
-wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits, and to none
+wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits ("again" counts only with someone to blame:
+"install it with npm again, please" asks, it doesn't correct), and to none
 when it fits no rule or two equally, or when the call you mean was already counted since your previous prompt.
 
 A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
@@ -187,7 +188,7 @@ claude plugin validate solution && ./check    manifest and hand-in checks
 ```
 
 The unit tests need nothing but Python 3.9+. The end-to-end test and the evals need `claude` and run real
-sessions, about two minutes per scenario. Each eval copies a small fixture project to a temp folder. It runs two
+sessions, under half a minute per scenario. Each eval copies a small fixture project to a temp folder. It runs two
 fresh sessions there, then checks the store and the second session's answer. Every run adds a line to
 `solution/evals/runs.jsonl`. The scenarios and the latest result are in
 [solution/evals/README.md](solution/evals/README.md).
