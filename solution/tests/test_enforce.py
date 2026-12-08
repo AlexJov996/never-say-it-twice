@@ -322,6 +322,40 @@ class ImpliedCommandTest(unittest.TestCase):
                             self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
         self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never push docker images")), [])
 
+    def test_never_rules_in_serbian_german_spanish_and_french(self):
+        cases = (
+            ("Nikad ne pokreći git stash", ["git stash"]),
+            ("Никад не покрећи git stash", ["git stash"]),
+            ("Nemoj koristiti npm", ["npm"]),
+            ("Nie git stash ausführen", ["git stash"]),
+            ("Niemals git push --force", ["git push --force"]),
+            ("Nunca ejecutes git stash", ["git stash"]),
+            ("No uses npm", ["npm"]),
+            ("Ne jamais lancer git stash", ["git stash"]),
+            ("N'utilise jamais npm", ["npm"]),
+            ("Ne lance pas git stash", ["git stash"]),
+            ("Du darfst nie git stash ausführen", ["git stash"]),
+            ("Nikad ne pokreći git stash jer briše promene", ["git stash"]),
+            ("Nunca ejecutes git stash porque borra los cambios", ["git stash"]),
+        )
+        for what, patterns in cases:
+            with self.subTest(what=what):
+                rec = store.new_record("rule", what)
+                self.assertTrue(enforce.is_never_rule(rec))
+                self.assertEqual(enforce.implied_commands(rec), patterns)
+
+    def test_a_serbian_never_rule_counts_a_breach(self):
+        rec = store.new_record("rule", "Nikad ne pokreći git stash")
+        self.assertTrue(enforce.action_matches(rec, "Bash", {"command": "git stash pop"}, []))
+        self.assertFalse(enforce.action_matches(rec, "Bash", {"command": "git status"}, []))
+        scoped = store.new_record("rule", "Nikad ne pokreći git stash", tools=["Bash:git stash*"])
+        self.assertTrue(enforce.is_never_rule(scoped))
+
+    def test_ne_znam_is_not_a_rule(self):
+        rec = store.new_record("rule", "Ne znam zašto build pada")
+        self.assertFalse(enforce.is_never_rule(rec))
+        self.assertEqual(enforce.implied_commands(rec), [])
+
     def test_only_when_applies_is_empty(self):
         self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run git stash", paths=["x/**"])),
                          [])

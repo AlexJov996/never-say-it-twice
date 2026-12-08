@@ -43,10 +43,42 @@ Line = collections.namedtuple("Line", "file number text body")
 Finding = collections.namedtuple("Finding", "kind summary proposal")
 
 _PREFIX = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)")
+# The verbs a rule puts before the command it forbids, in Serbian (Latin, Cyrillic), German, Spanish and French, as
+# decisions.py reads those languages. Run verbs allow any program on PATH after them (enforce._command_in); use
+# verbs only the known ones. German puts the infinitive last: "Nie git stash ausführen".
+FOREIGN_RUN_VERBS = (
+    r"pokre[ćc]i|pokreni|pokretati|pokrenuti|pokre[ćc]ite|pokrenite|izvr[šs]i|izvr[šs]avaj|izvr[šs]iti|pozivaj|pozovi|"
+    r"pozivati|kucaj|ukucaj|kucati|покрећи|покрени|покретати|покренути|покрећите|покрените|изврши|извршавај|извршити|"
+    r"позивај|позови|позивати|куцај|укуцај|куцати|"
+    r"ausf(?:ü|ue)hren|aufrufen|starten|"
+    r"ejecutes|ejecutar|ejecuta|ejecuten|corras|correr|lances|lanzar|llames|llamar|invoques|invocar|escribas|"
+    r"lancer|lance|lancez|ex[ée]cuter|ex[ée]cute|ex[ée]cutez|appeler|appelle|appelez|invoquer|taper|tape|tapez")
+FOREIGN_USE_VERBS = (
+    r"koristi|koristiti|koristite|koristimo|upotrebljavaj|upotrebljavati|користи|користити|користите|користимо|"
+    r"употребљавај|употребљавати|"
+    r"verwenden|verwende|verwendet|benutzen|benutze|benutzt|nutzen|nutze|nutzt|"
+    r"uses|usar|usa|usen|utilices|utilizar|utiliza|"
+    r"utiliser|utilise|utilisez|employer|emploie|employez")
+# The same negations in those languages. A bare Serbian "ne" negates only before one of those verbs, so
+# "Ne znam zašto build pada" (I don't know why the build fails) forbids nothing. French comes first, so the "ne" of
+# "Ne lance pas git stash" takes its "pas".
+_FOREIGN_NEGATION = (
+    r"ne\s+(?:jamais|pas|plus)|n'\S+\s+(?:jamais|pas|plus)|ne\s+\S+\s+(?:jamais|pas|plus)|jamais|"
+    r"il\s+ne\s+faut\s+(?:jamais|pas)|on\s+ne\s+doit\s+(?:jamais|pas)|"
+    r"nikad[a]?|nikako|nemoj(?:te)?|ne\s+sme(?:mo|š|s|te)?|ne(?=\s+(?:%(verbs)s)(?!\w))|"
+    r"никад[а]?|никако|немој(?:те)?|не\s+сме(?:мо|ш|те)?|не(?=\s+(?:%(verbs)s)(?!\w))|zabranjeno|забрањено|"
+    r"niemals|nie|kein(?:e|en|em|er|es)?|(?:du|wir|ihr|man)\s+(?:darfst|d(?:ü|ue)rfen|d(?:ü|ue)rft|darf|sollst|"
+    r"sollen|sollt|solltest|sollte|m(?:ü|ue)sst)\s+(?:niemals|nie|nicht|kein\w*)|"
+    r"nunca|jam[áa]s|prohibido"
+) % {"verbs": FOREIGN_RUN_VERBS + "|" + FOREIGN_USE_VERBS}
+_FOREIGN_POLITE = r"bitte|por\s+favor|molim\s+(?:te|vas)|молим\s+(?:те|вас)|s'il\s+(?:te|vous)\s+pla[îi]t"
 _NEGATIVE_START = re.compile(
-    r"^(?:(?:always|please|we|you|should|must|and|but|also|so|then)\s+)*(?:never|don'?t|do\s+not|avoid|no|stop|"
-    r"must\s*n[o']t|should\s*n[o']t|shall\s+not|can'?t|cannot|not)\b", re.I)
-_NEGATIVE_ANYWHERE = re.compile(r"\b(?:is|are)\s+(?:not\s+allowed|forbidden|banned|not\s+ok(?:ay)?)\b", re.I)
+    r"^(?:(?:always|please|we|you|should|must|and|but|also|so|then)\s+|(?:%s),?\s+)*(?:never|don'?t|do\s+not|avoid|"
+    r"no|stop|must\s*n[o']t|should\s*n[o']t|shall\s+not|can'?t|cannot|not|%s)(?!\w)" % (_FOREIGN_POLITE,
+                                                                                      _FOREIGN_NEGATION), re.I)
+_NEGATIVE_ANYWHERE = re.compile(r"\b(?:is|are)\s+(?:not\s+allowed|forbidden|banned|not\s+ok(?:ay)?)\b"
+                                r"|(?<!\w)(?:(?:ist|sind)\s+verboten|(?:est|sont)\s+interdite?s?|est[áa]\s+prohibido|"
+                                r"(?:je|su)\s+zabranjen[oa]?|(?:је|су)\s+забрањен[оа]?)(?!\w)", re.I)
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -39,13 +39,22 @@ KNOWN_PROGRAMS = frozenset("""
     systemctl killall pkill dd mkfs truncate
 """.split())
 
-_RUN_VERB = r"(?:run|running|execute|executing|exec|call|calling|invoke|invoking|type|typing)"
-_LEAD_VERB = re.compile(r"^(?:(?:ever|again|just)\s+)*(?:(%s|use|using|do|doing|try|trying)\s+)?" % _RUN_VERB, re.I)
+_RUN_VERB = r"(?:run|running|execute|executing|exec|call|calling|invoke|invoking|type|typing|%s)" % tidy.FOREIGN_RUN_VERBS
+_USE_VERB = r"(?:use|using|do|doing|try|trying|%s)" % tidy.FOREIGN_USE_VERBS
+# "ne" / "не" after "nikad": "Nikad ne pokreći git stash".
+_LEAD_VERB = re.compile(r"^(?:(?:ever|again|just|ne|не)\s+)*(?:(%s|%s)\s+)?" % (_RUN_VERB, _USE_VERB), re.I)
+# A German infinitive after the command: "Nie git stash ausführen", "Kein npm verwenden".
+# Only German infinitives: "Never make run" keeps its "run".
+_TRAILING_VERB = re.compile(r"\s+(ausf(?:ü|ue)hren|aufrufen|starten|laufen\s+lassen|verwenden|benutzen|nutzen)$", re.I)
 # Where the forbidden part ends: a clause break, or a word that starts a reason, condition or alternative. A colon
 # breaks only before a space, so script names like db:export, build:prod and test:e2e stay whole; nothing inside
 # backticks breaks (see _clause_end).
 _CLAUSE_END = re.compile(r"\s*(?:[,;(]|:(?=\s|$)|\s-+\s|\s—|\s(?:because|since|unless|until|when|whenever|while|if|but|"
-                         r"instead|otherwise|so that|as it|as they|use|prefer)\b)", re.I)
+                         r"instead|otherwise|so that|as it|as they|use|prefer)\b"
+                         # The same in Serbian (Latin, Cyrillic), German, Spanish and French.
+                         r"|\s(?:jer|zato\s+[šs]to|po[šs]to|umesto|ina[čc]e|јер|зато\s+што|пошто|уместо|иначе|weil|denn|"
+                         r"sonst|statt|anstatt|porque|ya\s+que|puesto\s+que|en\s+lugar\s+de|en\s+vez\s+de|"
+                         r"parce\s+qu(?:e|')|puisque|au\s+lieu\s+de|sinon)(?!\w))", re.I)
 # Words around the command that only say where or how, not which command: dropped.
 _FILLER_END = re.compile(r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s+(?:this|the|our|any)\s+(?:repo(?:sitory)?"
                          r"|project|codebase|code\s?base|workspace|folder|directory|machine|checkout)|here|again|"
@@ -122,11 +131,18 @@ def implied_commands(rec):
     end = _clause_end(rest)
     if end:
         rest = rest[:end.start()]
+    # A French negation holds its verb: "N'exécute jamais ...".
+    negation_runs = any(re.fullmatch(_RUN_VERB, w, re.I) for w in re.split(r"[\s']+", negation.group(0)))
     found = []
     for alternative in re.split(r"\s+(?:or|and|nor)\s+", rest):
         verb = _LEAD_VERB.match(alternative.strip())
         phrase = alternative.strip()[verb.end():].strip()
-        command = _command_in(phrase, bool(verb.group(1) and re.match(_RUN_VERB, verb.group(1), re.I)))
+        verbs = [verb.group(1)]
+        trailing = _TRAILING_VERB.search(phrase)
+        if trailing and not verb.group(1):
+            phrase, verbs = phrase[:trailing.start()], [trailing.group(1)]
+        runs = negation_runs or any(v and re.fullmatch(_RUN_VERB, v, re.I) for v in verbs)
+        command = _command_in(phrase, runs)
         if command and command not in found:
             found.append(command)
     return found

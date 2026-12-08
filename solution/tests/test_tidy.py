@@ -115,6 +115,25 @@ class RelationTest(unittest.TestCase):
                          "* Force-push to feature branches is fine.")
 
 
+class ForeignPolarityTest(unittest.TestCase):
+    NEVER_RULES = ("Nikad ne pokreći git stash", "Никад не покрећи git stash", "Nemoj koristiti npm",
+                   "Nie git stash ausführen", "Niemals git push --force", "Nunca ejecutes git stash", "No uses npm",
+                   "Ne jamais lancer git stash", "N'utilise jamais npm")
+
+    def test_negations_in_serbian_german_spanish_and_french(self):
+        for what in self.NEVER_RULES:
+            self.assertEqual(tidy.polarity(what), "-", what)
+
+    def test_a_sentence_that_only_starts_with_ne_is_no_negation(self):
+        self.assertEqual(tidy.polarity("Ne znam zašto build pada"), "+")
+
+    def test_english_is_unchanged(self):
+        for what in ("Never force-push to main", "Don't use npm", "npm is not allowed"):
+            self.assertEqual(tidy.polarity(what), "-", what)
+        for what in ("Use pnpm", "Nest components no deeper than three levels"):
+            self.assertEqual(tidy.polarity(what), "+", what)
+
+
 class TidyReportTest(TidyCase):
     def test_a_new_pnpm_decision_proposes_replacing_the_yarn_line(self):
         self.claude_md()
