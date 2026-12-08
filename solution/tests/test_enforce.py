@@ -285,6 +285,12 @@ class ImpliedCommandTest(unittest.TestCase):
             with self.subTest(what=what):
                 self.assertEqual(enforce.implied_commands(store.new_record("rule", what)), patterns)
 
+    def test_a_backticked_span_must_name_a_program(self):
+        for what in ("No `console.log` in committed code", "Never `foo bar` here"):
+            with self.subTest(what=what):
+                self.assertEqual(enforce.implied_commands(store.new_record("rule", what)), [])
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run `ls -la /`")), ["ls -la /"])
+
     def assert_implied(self, what, patterns, breaches, not_breaches=()):
         rec = store.new_record("rule", what)
         self.assertEqual(enforce.implied_commands(rec), patterns)

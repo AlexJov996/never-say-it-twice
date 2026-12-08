@@ -9,7 +9,10 @@ one blocks.
 A line is imported when it forbids (tidy.polarity is "-") and names what to match: a command (enforce.implied_commands:
 "Never run `npm install`") or a path in the project after an edit verb (enforce.implied_paths: "Don't edit anything
 in `src/generated/`"). "Never commit .env" names neither, so it is left alone: under-matching is safe, over-blocking
-is not. A rules file scoped to paths (frontmatter paths:) is left out too: its rule holds only there.
+is not. A rules file scoped to paths (frontmatter paths:) is left out too: its rule holds only there. So is a line
+with a qualifier after the command or path ("Never run `git push` without asking me", "Never edit `src/generated/`
+unless the schema changed"): it holds only sometimes, and the plugin cannot tell when. Session start says so once
+per line (skipped_notices; the hashes of the lines it told about are kept in .claude/memory/.written-skipped).
 
 The record's id is store.WRITTEN_PREFIX and a hash of the line as written, so a line is imported once, whatever
 happens to its record later (superseded, unblocked, retired by hand). When the line is changed or removed, its
@@ -32,6 +35,21 @@ _EDIT_VERB = re.compile(r"\b(?:edit|edits|editing|hand-edit|change|changes|chang
                         r"moving|update|updating|create|creating|add|adding|alter|altering|read|reading|open|"
                         r"opening)\b", re.I)
 _PATHS_KEY = re.compile(r"^\s*paths\s*:")
+# Words after the command or path that make the rule hold only sometimes: "without asking me", "on prod",
+# "unless the schema changed". In English, Serbian, German, Spanish and French. The fillers of enforce._FILLER_END
+# ("in this repo", "here") are none.
+_QUALIFIER_WORDS = (
+    r"without|unless|until|outside|except|other\s+than|only|before|after|while|during|on\s+prod|on\s+production|"
+    r"in\s+prod|in\s+production|in\s+ci|on\s+ci|in\s+staging|on\s+main|on\s+master|"
+    r"bez|osim|samo|pre|posle|van|izvan|"
+    r"ohne|au(?:ß|ss)er|nur|vor|nach|au(?:ß|ss)erhalb|"
+    r"sin|salvo|excepto|s[óo]lo|antes|despu[ée]s|fuera|"
+    r"sans|sauf|seulement|avant|apr[èe]s|hors")
+_QUALIFIER = re.compile(r"(?<!\w)(?:%s)(?!\w)" % _QUALIFIER_WORDS, re.I)
+_QUALIFIER_FIRST = re.compile(r"(?:%s)(?!\w)" % _QUALIFIER_WORDS, re.I)
+_PATH_QUALIFIER = re.compile(r"(?<!\w)directly(?!\w)", re.I)  # "Don't edit src/generated/ directly": use codegen
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+_SKIPPED_FILE = ".written-skipped"
 
 
 def _rules_files(root):
@@ -79,22 +97,112 @@ def _probe(body):
     return {"what": body, "applies": {"paths": [], "tasks": [], "tools": []}}
 
 
-def enforceable(body, root):
-    """True when the rule line body forbids a command or a change to a path in the project."""
+def _names(body, root):
+    """ "command" or "path" when the rule line body forbids a command or a change to a path in the project, else
+    None."""
     probe = _probe(body)
     if enforce.implied_commands(probe):
-        return True
+        return "command"
     forbidden = enforce._forbidden_part(probe)
-    return bool(forbidden and _EDIT_VERB.search(forbidden[1]) and enforce.implied_paths(probe, root))
+    if forbidden and _EDIT_VERB.search(forbidden[1]) and enforce.implied_paths(probe, root):
+        return "path"
+    return None
+
+
+def _outside_spans(pattern, text):
+    """The first match of pattern in text that is not inside a backticked span, or None."""
+    spans = [m.span() for m in re.finditer(r"`[^`]*`", text)]
+    return next((m for m in pattern.finditer(text) if not any(a < m.end() and m.start() < b for a, b in spans)),
+                None)
+
+
+def qualified(body, root, names=None):
+    """True when the words after the command or path the line forbids (to the end of its sentence) hold a
+    qualifier: "without asking me", "outside tmp/", "on prod", "unless the schema changed" ("directly" too, for a
+    path). The clause the forbidden part ends at counts only through its first word ("unless", "while", ", except
+    ..."); a reason after it ("because ... before") does not. A command written without backticks is left as it
+    is: its words are its pattern."""
+    names = names or _names(body, root)
+    forbidden = enforce._forbidden_part(_probe(body))
+    if not (names and forbidden):
+        return False
+    negation, part = forbidden
+    rest = tidy.body_of(body)[negation.end():].strip()
+    spans = list(re.finditer(r"`[^`]*`", part))
+    if spans:
+        start = spans[-1].end()
+    elif names == "path":
+        start = enforce.path_words(part, root)[-1][0].end()
+    else:
+        return False
+    after = rest[start:]
+    sentence_end = _outside_spans(_SENTENCE_END, after)
+    if sentence_end:
+        after = after[:sentence_end.start()]
+    end = enforce._clause_end(after)
+    head, tail = (after[:end.start()], after[end.start():]) if end else (after, "")
+    tail = re.sub(r"^[\s,;:()\u2014-]+", "", tail)
+    if _QUALIFIER.search(head) or _QUALIFIER_FIRST.match(tail):
+        return True
+    return names == "path" and bool(_PATH_QUALIFIER.search(head) or _PATH_QUALIFIER.match(tail))
+
+
+def enforceable(body, root):
+    """True when the rule line body forbids a command or a change to a path in the project, always: with no
+    qualifier after it (qualified)."""
+    names = _names(body, root)
+    return bool(names) and not qualified(body, root, names)
+
+
+def _sorted_lines(root):
+    """([the never-lines to enforce], [the never-lines left out for a qualifier])."""
+    take, skip = [], []
+    for rel, lines in files(root):
+        for line in tidy.rule_lines(rel, lines):
+            if tidy.polarity(line.body) != "-":
+                continue
+            names = _names(line.body, root)
+            if names:
+                (skip if qualified(line.body, root, names) else take).append(line)
+    return take, skip
 
 
 def candidates(root):
-    return [line for rel, lines in files(root) for line in tidy.rule_lines(rel, lines)
-            if tidy.polarity(line.body) == "-" and enforceable(line.body, root)]
+    return _sorted_lines(root)[0]
+
+
+def skipped(root):
+    """The never-lines that name a command or path but hold only sometimes (qualified): not enforced."""
+    return _sorted_lines(root)[1]
+
+
+def _hash(text):
+    return hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:12]
 
 
 def record_id(text):
-    return store.WRITTEN_PREFIX + hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:12]
+    return store.WRITTEN_PREFIX + _hash(text)
+
+
+def _told(root):
+    try:
+        with open(os.path.join(store.memory_dir(root), _SKIPPED_FILE), encoding="utf-8") as f:
+            return set(f.read().split())
+    except OSError:
+        return set()
+
+
+def skipped_notices(root, lines, told_now=()):
+    """One notice line for each qualified never-line not told about before; remembers them in .written-skipped.
+    told_now: hashes already told about in another way (a record of the line retired for it)."""
+    told = _told(root)
+    new = [line for line in lines if _hash(line.text) not in told and _hash(line.text) not in told_now]
+    hashes = told | set(told_now) | {_hash(line.text) for line in new}
+    if hashes != told:
+        store._write_text(os.path.join(store.memory_dir(root), _SKIPPED_FILE),
+                          "".join(h + "\n" for h in sorted(hashes)))
+    return ['%s "%s" is not enforced by the plugin: it holds only sometimes, and the plugin cannot tell when.'
+            % (where(line), store._one_line(line.body, 100)) for line in new]
 
 
 def where(line):
@@ -117,14 +225,20 @@ def sync(root):
     """Import the never-lines not imported yet, keep each imported record's line number right, and retire the
     records whose line was changed or removed. Returns notice lines for session start."""
     store.ensure_store(root)
-    lines = candidates(root)
+    lines, left_out = _sorted_lines(root)
     present = {}
     for line in lines:
         present.setdefault(record_id(line.text), line)
-    notices = []
+    qualified_ids = {record_id(line.text): line for line in left_out}
+    notices, told_now = [], set()
     for rec in store.load_records(root, status="active"):
         if rec["id"].startswith(store.WRITTEN_PREFIX) and rec["id"] not in present:
-            reason = "%s was changed or removed" % _written_where(rec)
+            if rec["id"] in qualified_ids:  # imported by a version that took no notice of qualifiers
+                line = qualified_ids[rec["id"]]
+                reason = "%s holds only sometimes, and the plugin cannot tell when" % where(line)
+                told_now.add(_hash(line.text))
+            else:
+                reason = "%s was changed or removed" % _written_where(rec)
             store.retire(root, rec["id"], reason)
             notices.append('Retired %s ("%s"): %s.' % (rec["id"], store._one_line(rec["what"], 80), reason))
     records = {r["id"]: r for r in store.load_records(root)}
@@ -147,4 +261,4 @@ def sync(root):
         notices.append("Now enforced: %s (%s). The plugin counts each breach, and blocks from the second one."
                        % ("; ".join('%s "%s"' % (where(l), store._one_line(l.body, 60)) for l in imported),
                           "never-lines written by hand"))
-    return notices
+    return notices + skipped_notices(root, left_out, told_now)

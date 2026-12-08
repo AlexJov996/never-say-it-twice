@@ -115,8 +115,8 @@ NPM_LINE = "- Never run `npm install`"
 GENERATED_LINE = "- Don't edit anything in `src/generated/`"
 
 
-class WrittenNeverRulesTest(HookCase):
-    """A never-rule the person wrote by hand in CLAUDE.md is enforced like a record: session start imports it."""
+class WrittenCase(HookCase):
+    """A CLAUDE.md with a never-line about a command and one about a path, and the files the path one names."""
 
     def setUp(self):
         super().setUp()
@@ -145,6 +145,10 @@ class WrittenNeverRulesTest(HookCase):
         """{the line as written: record} for the records imported from what the person wrote."""
         return {r["source"]["said"]: r for r in store.load_records(self.root, status=status)
                 if r["source"]["said"] in (NPM_LINE, GENERATED_LINE, "- Never run `git stash`")}
+
+
+class WrittenNeverRulesTest(WrittenCase):
+    """A never-rule the person wrote by hand in CLAUDE.md is enforced like a record: session start imports it."""
 
     def test_session_start_imports_each_never_line_as_a_rule_record(self):
         import enforce
@@ -236,6 +240,63 @@ class WrittenNeverRulesTest(HookCase):
         self.assertIn(".claude/rules/tooling.md line 3", records["- Never run `git stash`"]["why"])
         self.assertFalse(any("yarn" in r["what"] for r in store.load_records(self.root)))
 
+
+QUALIFIED = ("Never run `git push` without asking me", "Never run `npm test` without building first",
+             "Don't run `rm -rf` outside tmp/", "Never run `python manage.py migrate` on prod",
+             "- Never run `pnpm db:export` in CI", "Never edit `src/generated/` unless the schema changed",
+             "Only run `make deploy` from CI")
+BLANKET = ("Never run `npm install`.", "Don't edit anything in `src/generated/`", "Never force-push to main",
+           "Never run `git stash` in this repo")
+
+
+class QualifiedNeverLineTest(WrittenCase):
+    """A never-line with a qualifier after the command or path holds only sometimes: it is not enforced."""
+
+    def candidates(self, *lines):
+        import written
+        self.write("CLAUDE.md", "# Project\n\n" + "\n".join(lines) + "\n")
+        self.write("tmp/.keep", "")
+        return [line.text for line in written.candidates(self.root)]
+
+    def test_a_line_with_a_qualifier_is_not_a_candidate(self):
+        for line in QUALIFIED:
+            with self.subTest(line=line):
+                self.assertEqual(self.candidates(line), [])
+
+    def test_a_blanket_line_is_still_a_candidate(self):
+        # "in this repo" and "to main" are no qualifiers (enforce._FILLER_END, a branch).
+        for line in BLANKET:
+            with self.subTest(line=line):
+                self.assertEqual(self.candidates(line), [line])
+
+    def test_qualifiers_in_other_languages(self):
+        for line in ("Nikad ne pokreći `git stash` bez pitanja", "Nie `git stash` ausführen ohne Rückfrage",
+                     "Nunca ejecutes `git stash` sin preguntar", "N'exécute jamais `git stash` sans demander",
+                     "Never edit `src/generated/` directly"):
+            with self.subTest(line=line):
+                self.assertEqual(self.candidates(line), [])
+
+    def test_session_start_says_once_that_a_qualified_line_is_not_enforced(self):
+        self.write("CLAUDE.md", "# Project\n\n%s\n- Never run `git push` without asking me\n" % NPM_LINE)
+        out = self.start()
+        self.assertIn('CLAUDE.md line 4 "Never run `git push` without asking me" is not enforced by the plugin: it '
+                      "holds only sometimes, and the plugin cannot tell when.", out)
+        self.assertEqual(sorted(self.imported()), [NPM_LINE])
+        self.assertFalse(any("git push" in r["what"] for r in store.load_records(self.root)))
+        self.assertNotIn("is not enforced by the plugin", self.start())
+        self.assertIn(".written-skipped", read(os.path.join(store.memory_dir(self.root), ".gitignore")))
+
+    def test_a_line_imported_before_it_was_seen_as_qualified_is_retired_with_that_reason(self):
+        import written
+        self.write("CLAUDE.md", "# Project\n\n- Never run `git push` without asking me\n")
+        rec = store.new_record("rule", "Never run `git push` without asking me", why="written in CLAUDE.md line 3",
+                               who="person", said="- Never run `git push` without asking me",
+                               rec_id=written.record_id("- Never run `git push` without asking me"))
+        store.import_record(self.root, rec, "from CLAUDE.md line 3")
+        out = self.start()
+        self.assertEqual(store.get_record(self.root, rec["id"])["status"], "retired")
+        self.assertIn("holds only sometimes", out)
+        self.assertNotIn("is not enforced by the plugin", out)
 
 class PromptSubmitTest(HookCase):
     def test_says_a_decision_in_another_language_is_a_decision(self):

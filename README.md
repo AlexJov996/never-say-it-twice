@@ -81,7 +81,13 @@ the second one blocks, as for any other rule. A blocked call quotes the line and
 or remove the line, its record is retired with that reason. A line that a record already states is not imported,
 and the session start doesn't print imported rules again, because CLAUDE.md already says them. Lines the plugin
 can't match ("Never commit .env") are not imported. Neither are rules files scoped to `paths:`, since those hold
-only there.
+only there. A line with a qualifier after the command or path is not imported either: "Never run `git push` without
+asking me", "Don't run `rm -rf` outside tmp/", "Never run `pnpm db:export` in CI", "Never edit `src/generated/`
+unless the schema changed". Such a line holds only sometimes, and the plugin cannot tell when. The qualifiers it
+knows are words like without, unless, until, outside, except, only, before, after, while, on prod, in CI and on
+main, and "directly" for a path, plus the same words in Serbian, German, Spanish and French. "In this repo" or
+"here" is no qualifier. The first session start that sees such a line says once that it is not enforced. A record
+imported from that line by an earlier version is retired with that reason.
 
 ## Install
 

@@ -183,6 +183,7 @@ GITIGNORE = (
     ".prompts/\n"
     ".seen\n"
     ".tidy\n"
+    ".written-skipped\n"
     ".lock\n"
     ".tmp-*\n"
 )

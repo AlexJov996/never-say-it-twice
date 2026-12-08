@@ -74,7 +74,10 @@ def _command_in(phrase, run_verb):
     quoted = re.match(r"`([^`]+)`", phrase)  # where the command goes: "Never edit `dist/`" names no command
     if quoted:
         command = quoted.group(1).strip()
-        return command if simple_command(command) else None
+        if not simple_command(command):
+            return None
+        # A program it can be sure of: "No `console.log` in committed code" names no command.
+        return command if _program(scopes.simple_commands(command)[0][0], run_verb) else None
     if "`" in phrase:
         return None
     words = phrase.split()
@@ -85,10 +88,14 @@ def _command_in(phrase, run_verb):
     words = _git_push_verb(words)
     if len(words) >= 3 and words[-2].lower() in _PREPOSITIONS:
         words = words[:-2] + words[-1:]  # "git push --force to main" is "git push --force main"
-    program = words[0]
-    if not (program in KNOWN_PROGRAMS or _SCRIPT.match(program) or (run_verb and shutil.which(program))):
+    if not _program(words[0], run_verb):
         return None
     return " ".join(words)
+
+
+def _program(word, run_verb):
+    """word is a program a rule can name: a known one, a script, or one on PATH when run (or the like) led."""
+    return bool(word in KNOWN_PROGRAMS or _SCRIPT.match(word) or (run_verb and shutil.which(word)))
 
 
 def _git_push_verb(words):
@@ -185,17 +192,28 @@ def implied_paths(rec, root=None):
     forbidden = _forbidden_part(rec)
     if not forbidden or implied_commands(rec):
         return []
-    root = os.path.realpath(root or store.project_root())
-    words = forbidden[1].split()
     found = []
-    for i, raw in enumerate(words):
+    for _, glob in path_words(forbidden[1], root):
+        if glob not in found:
+            found.append(glob)
+    return found
+
+
+def path_words(text, root=None):
+    """[(the word's re match in text, its glob)] for each word of text that is a path in the project (see
+    implied_paths)."""
+    root = os.path.realpath(root or store.project_root())
+    words = list(re.finditer(r"\S+", text))
+    found = []
+    for i, m in enumerate(words):
+        raw = m.group(0)
         word = re.sub(r"^\./", "", raw.strip("`'\"“”‘’()[]{}<>,;:!?").rstrip(".")).rstrip("/")
-        after_place = i > 0 and words[i - 1].lower() in _PLACE_WORDS
+        after_place = i > 0 and words[i - 1].group(0).lower() in _PLACE_WORDS
         if not word or not ("/" in raw or _FILENAME.match(word) or word in KNOWN_FILENAMES or after_place):
             continue
         glob = _project_glob(root, word)
-        if glob and glob not in found:
-            found.append(glob)
+        if glob:
+            found.append((m, glob))
     return found
 
 
