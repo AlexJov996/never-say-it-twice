@@ -105,6 +105,7 @@ solution/evals/compare/run.sh                        # all seven jobs, one run o
 solution/evals/compare/run.sh --runs 3               # three runs of each
 solution/evals/compare/run.sh --runs 1 04-failure    # only some jobs
 solution/evals/compare/run.sh --runs 3 --model haiku # on one model: opus, sonnet, haiku, fable or a full id
+solution/evals/compare/run.sh --runs 3 --models opus,sonnet,haiku,fable  # every model at the same time
 python3 solution/evals/compare/summarise.py          # table of the latest 3 runs, and the charts
 python3 solution/evals/compare/summarise.py --runs 5
 ```
@@ -115,6 +116,19 @@ The measurement in the top README ran every model in turn, from the repo root:
 nohup bash -c 'for m in opus sonnet haiku fable; do solution/evals/compare/run.sh --runs 3 --model $m; done' \
   > solution/evals/compare/last-run.log 2>&1 &
 ```
+
+With `--models`, the models run at the same time instead, one `run.sh --model <m>` each, which takes about as long
+as the slowest model alone:
+
+```
+nohup solution/evals/compare/run.sh --runs 3 --models opus,sonnet,haiku,fable \
+  > solution/evals/compare/last-run.log 2>&1 &
+```
+
+Each model logs to `compare/last-run-<model>.log`, and `last-run.log` gets each model's result lines once all have
+finished. The runs do not share anything they write: each has its own folders under `$TMPDIR`, and each result is
+one line appended to `results.jsonl`. Several `claude -p` sessions at once count against the account's rate limits
+together. Don't edit `run.sh` while it runs: bash reads a script as it goes.
 
 Before it, each alias was checked once with `claude -p --model <alias> "say ok"`. All four answered on this account
 (fable as `claude-fable-5-2`), so none was left out. On an account without one of them, leave that model out of the

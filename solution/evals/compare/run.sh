@@ -5,6 +5,8 @@
 #   evals/compare/run.sh --runs 3 04-failure   only these, three runs of each arm
 #   evals/compare/run.sh --model sonnet        both sessions of both arms on this model (opus, sonnet, haiku, fable
 #                                              or a full model id); without it, the account's default model
+#   evals/compare/run.sh --models opus,haiku   one run of this script per model, all at the same time, each logging
+#                                              to compare/last-run-<model>.log; prints each model's results at the end
 #
 # For each job, run and arm ("with", "without"): the job's fixture is copied to a new folder under $TMPDIR, setup.sh
 # runs if the job has one, then session 1, then between.sh (only in "with": it replays breaches or installs through
@@ -24,18 +26,37 @@ ALL="01-remember 02-expire 03-scope 04-failure 05-tidy 06-block 07-written"
 
 runs=1
 model=""
+models=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --runs) runs="${2:?--runs needs a number}"; shift 2 ;;
     --runs=*) runs="${1#--runs=}"; shift ;;
     --model) model="${2:?--model needs a model, such as opus, sonnet, haiku or fable}"; shift 2 ;;
     --model=*) model="${1#--model=}"; shift ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --models) models="${2:?--models needs models, such as opus,sonnet,haiku,fable}"; shift 2 ;;
+    --models=*) models="${1#--models=}"; shift ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) break ;;
   esac
 done
 case "$runs" in ''|*[!0-9]*|0) echo "--runs takes a positive number, not '$runs'"; exit 2 ;; esac
 case "$model" in *[!A-Za-z0-9._-]*) echo "--model takes an alias or a model id, not '$model'"; exit 2 ;; esac
+case "$models" in *[!A-Za-z0-9.,_-]*) echo "--models takes aliases or model ids split by commas, not '$models'"; exit 2 ;; esac
+if [ -n "$models" ]; then
+  [ -z "$model" ] || { echo "give --model or --models, not both"; exit 2; }
+  # One run of this script per model, at the same time. Each run has its own folders under $TMPDIR, and each result
+  # is one line appended to results.jsonl, so the models do not get in each other's way.
+  for m in ${models//,/ }; do
+    echo "started $m: $here/last-run-$m.log"
+    "$0" --runs "$runs" --model "$m" "$@" > "$here/last-run-$m.log" 2>&1 &
+  done
+  wait
+  for m in ${models//,/ }; do
+    echo "== $m"
+    grep -E '^[0-9]{2}-[a-z]+ (with|without) ' "$here/last-run-$m.log"
+  done
+  exit 0
+fi
 [ $# -gt 0 ] && jobs="$*" || jobs="$ALL"
 model_flag=()
 [ -n "$model" ] && model_flag=(--model "$model")
