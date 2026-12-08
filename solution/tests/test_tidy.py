@@ -107,6 +107,22 @@ class RelationTest(unittest.TestCase):
                      ("Use TypeScript for new files", "Indent with 2 spaces"), ("Node 20 is required", "Use pnpm")):
             self.assertIsNone(tidy.relation(a, b), (a, b))
 
+    def test_a_line_that_names_both_choices_agrees_with_the_one_it_picks(self):
+        cases = (
+            (("Don't use npm, we use pnpm.", "We use pnpm now"), "duplicate"),
+            (("Never use npm, use pnpm", "Use pnpm, not npm"), "duplicate"),
+            (("Don't use npm", "Use pnpm"), None),
+            (("Use yarn", "Use pnpm"), "contradiction"),
+            (("Never use npm, use pnpm", "Use npm"), "contradiction"),
+            (("Don't use npm, we use pnpm", "Never use pnpm"), "contradiction"),
+            # Every member in the forbidden part is rejected, not only the first: yarn is forbidden here.
+            (("Don't use npm or yarn, use pnpm", "Use yarn"), "contradiction"),
+        )
+        for (a, b), want in cases:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(tidy.relation(a, b), want)
+                self.assertEqual(tidy.relation(b, a), want)
+
     def test_replacement(self):
         self.assertEqual(tidy.replacement("- Use yarn to install dependencies.", "Use pnpm, not npm"),
                          "- Use pnpm to install dependencies.")
@@ -142,6 +158,12 @@ class TidyReportTest(TidyCase):
         self.assertIn("CLAUDE.md line 4 contradicts record %s" % rec["id"], out)
         self.assertIn("   old: - Use yarn to install dependencies.\n   new: - Use pnpm to install dependencies.", out)
         self.assertEqual(read(os.path.join(self.root, "CLAUDE.md")), CLAUDE_MD)  # proposed, never applied
+
+    def test_a_line_that_picks_what_a_record_picks_is_no_contradiction(self):
+        self.claude_md("# Project\n\n- Don't use npm, we use pnpm.\n")
+        self.decide("We use pnpm now")
+        found = tidy.findings(self.root, dead_pointers=False)
+        self.assertEqual([f for f in found if f.kind == "contradiction"], [])
 
     def test_a_clean_file_has_nothing_to_tidy(self):
         self.claude_md()

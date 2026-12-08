@@ -229,12 +229,35 @@ def _norm(text):
     return " ".join(re.findall(r"[a-z0-9_]+", body_of(text).lower()))
 
 
+def choices(text):
+    """store.choices, with every member of a group in the forbidden part of a never-statement rejected
+    (enforce._forbidden_part): "Don't use npm or yarn, use pnpm" rejects yarn too, and chooses pnpm."""
+    import enforce  # enforce imports tidy
+    out = store.choices(text)
+    forbidden = enforce._forbidden_part({"what": text, "applies": {"paths": [], "tasks": [], "tools": []}})
+    if not forbidden:
+        return out
+    for index, (chosen, rejected) in store.choices(forbidden[1]).items():
+        if index in out:
+            named = chosen | rejected
+            out[index] = (out[index][0] - named, out[index][1] | named)
+    return out
+
+
+def _picks(found):
+    """True when a statement names two members of one group: one it chooses and one it rejects ("Don't use npm,
+    we use pnpm"). Its choice, not its polarity, is what it says."""
+    return any(chosen and rejected for chosen, rejected in found.values())
+
+
 def relation(a, b):
     """"duplicate" when two statements say the same thing, "contradiction" when they are about the same thing
-    and disagree (do / don't, or different choices among alternatives), else None."""
+    and disagree (do / don't, or different choices among alternatives), else None. A statement that names two
+    members of one group of alternatives is compared by the member it chooses, not by do / don't: "Don't use
+    npm, we use pnpm." says what "We use pnpm now" says."""
     if _norm(a) == _norm(b):
         return "duplicate"
-    choice = store.choice_relation(a, b)
+    choice = store.choice_relation(a, b, choices)
     if choice == "conflict":
         return "contradiction"
     words_a, words_b = store.topic_words(body_of(a)), store.topic_words(body_of(b))
@@ -246,6 +269,8 @@ def relation(a, b):
     if choice == "same" and ratio >= 0.5 or len(shared) >= 2 and ratio >= 0.75:
         # do / don't on the same thing; "don't snapshot components" and "snapshots are fine for API payloads"
         # share too little to clash
+        if choice == "same" and (_picks(choices(a)) or _picks(choices(b))):
+            return "duplicate"
         return "contradiction" if polarity(a) != polarity(b) else "duplicate"
     return None
 
@@ -267,12 +292,13 @@ def replacement(old_line, new_text):
         return new_text.strip()
     if is_row(new_text):
         new_text = row_body(new_text)
-    old_choices, new_choices = store.choices(old_line), store.choices(new_text)
+    old_choices, new_choices = choices(old_line), choices(new_text)
     for index in set(old_choices) & set(new_choices):
         old_chosen, new_chosen = old_choices[index][0], new_choices[index][0]
         if len(old_chosen) == 1 and len(new_chosen) == 1 and old_chosen != new_chosen:
             swapped = _swap(old_line, next(iter(old_chosen)), next(iter(new_chosen)))
-            if store.choice_relation(swapped, new_text) != "conflict" and polarity(swapped) == polarity(new_text):
+            if (store.choice_relation(swapped, new_text, choices) != "conflict"
+                    and polarity(swapped) == polarity(new_text)):
                 return swapped
     if is_row(old_line):
         return None

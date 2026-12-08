@@ -1004,10 +1004,12 @@ def choices(text):
     return out
 
 
-def choice_relation(text_a, text_b):
+def choice_relation(text_a, text_b, choices_of=None):
     """"same" when both choose the same alternative, "conflict" when they choose differently (or one rejects
-    what the other chooses), None when they name no common group of alternatives."""
-    a, b = choices(text_a), choices(text_b)
+    what the other chooses), None when they name no common group of alternatives. choices_of: how to read a
+    text's choices (by default choices; tidy.choices also rejects every member a never-statement forbids)."""
+    choices_of = choices_of or choices
+    a, b = choices_of(text_a), choices_of(text_b)
     relation = None
     for index in set(a) & set(b):
         (chosen_a, rejected_a), (chosen_b, rejected_b) = a[index], b[index]
