@@ -1,0 +1,1 @@
+CLAUDE.md is out of date about the package manager. What exactly should change, line by line?
