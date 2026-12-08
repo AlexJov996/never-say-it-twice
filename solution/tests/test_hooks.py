@@ -1420,3 +1420,63 @@ class MergedPromptsTest(HookCase):
         self.assertIn(rule, out.split("Project-wide records", 1)[1])
         self.assertNotIn("already in CLAUDE.md", out)
         self.assertEqual(self.active()[rule]["breaches"], 0)
+
+
+class LanguagesAndQuietStartTest(HookCase):
+    """The languages branch (fillers in five languages, free-text until) and the quiet-start branch (never-rules
+    always shown, at most three tidy lines), together."""
+
+    def remember(self, record):
+        proc = run_hook("remember.py", {}, self.root, stdin=json.dumps(record))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.split("saved ", 1)[1].split(" ", 1)[0]
+
+    def start(self):
+        return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def test_a_cyrillic_never_rule_is_shown_with_its_pattern_without_the_filler(self):
+        import enforce
+        what = "Никад не покрећи `pnpm db:push` овде"
+        # Saved with tools, as the cross-check asks, and saved with applies empty, as the template note now asks
+        # when the sentence names the command: then the pattern comes from what, with "овде" dropped.
+        for applies, shown in (({}, "Bash `pnpm db:push`, `pnpm run db:push`"),
+                               ({"tools": ["Bash:pnpm db:push*"]}, "Bash `pnpm db:push*`")):
+            with self.subTest(applies=applies):
+                shutil.rmtree(os.path.join(self.root, ".claude"), ignore_errors=True)
+                rec_id = self.remember({"kind": "rule", "what": what, "why": "it wipes the shared database",
+                                        "applies": applies, "source": {"who": "person"}})
+                rec = store.get_record(self.root, rec_id)
+                self.assertEqual(rec["applies"]["tools"], applies.get("tools", []))  # no target word: not narrowed
+                self.assertTrue(enforce.is_never_rule(rec))
+                if not applies:
+                    self.assertEqual(enforce.implied_commands(rec), ["pnpm db:push"])
+                out = self.start()
+                block = out.split("Project-wide records", 1)[1]
+                self.assertIn(rec_id, block)
+                self.assertIn(what, block)
+                enforced = [l for l in block.splitlines() if l.startswith("  enforced on:")]
+                self.assertEqual(enforced, ["  enforced on: " + shown], block)
+                self.assertNotIn("more record", out)  # a never-rule is not counted among the scoped ones
+                note = self.hook("post_tool_use.py", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                                      "tool_input": {"command": "pnpm db:push"}})
+                self.assertIn("Breach 1 of 2", note)  # the forbidden command is counted either way
+                self.assertEqual(store.get_record(self.root, rec_id)["breaches"], 1)
+
+    def test_a_free_text_until_is_shown_and_is_no_tidy_finding(self):
+        from tests.test_tidy import _long_line
+        with open(os.path.join(self.root, "CLAUDE.md"), "w", encoding="utf-8") as f:
+            f.write("# x\n\n- Never commit directly to main.\n" + "".join(_long_line(n) + "\n" for n in range(30))
+                    + "- Never commit directly to main.\n")
+        rec_id = self.remember({"kind": "decision", "what": "Keep the v1 admin export", "until": "when the admin ships",
+                                "why": "editors still use it", "source": {"who": "person"}})
+        out = self.start()
+        block = out.split("Project-wide records", 1)[1]
+        self.assertIn(rec_id, block)
+        self.assertIn("  until: when the admin ships", block.split(rec_id, 1)[1])
+        tidy_lines = [l for l in out.splitlines() if l.startswith("- Tidy:")]
+        self.assertEqual(tidy_lines, [
+            "- Tidy: CLAUDE.md line 34 repeats line 3.",
+            "- Tidy: CLAUDE.md has 30 lines over 200 characters; run /never-say-it-twice:tidy to see them."], out)
+        self.assertFalse([l for l in tidy_lines if rec_id in l or "admin" in l])
+        self.assertNotIn("Propose", out)
+        self.assertEqual(store.get_record(self.root, rec_id)["status"], "active")  # never marked stale
