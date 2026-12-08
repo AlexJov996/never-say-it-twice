@@ -533,5 +533,26 @@ class TableRowTest(TidyCase):
         self.assertIn("CLAUDE.md line 6 contradicts CLAUDE.md line 7", self.report())
 
 
+class ImperativePolarityTest(unittest.TestCase):
+    """A negated imperative forbids: "Не дирај ...", "Ne diraj ...", "Fass ... nicht an", "No toques ...",
+    "Ne touche pas ..."; "Не знам" (I don't know) does not."""
+
+    def test_negated_imperatives_forbid(self):
+        for what in ("Не дирај wiki/families/", "Ne diraj wiki/families", "Не мењај ништа у wiki/families/",
+                     "Не бриши старе миграције", "Не пиши у dist/", "Не додај зависности", "Не комитуј .env",
+                     "Ne komituj .env", "Ne dodaj zavisnosti", "Fass wiki/families nicht an", "Ändere dist/ nicht",
+                     "Führe nie pnpm db:push lokal aus", "No toques wiki/families", "No borres las migraciones",
+                     "Ne touche pas à wiki/families", "Ne modifie jamais dist/"):
+            with self.subTest(what=what):
+                self.assertEqual(tidy.polarity(what), "-")
+
+    def test_statements_after_ne_do_not(self):
+        for what in ("Не знам зашто билд пада", "Ne znam zašto build pada", "Не могу да нађем фајл",
+                     "Ne mogu da nađem fajl", "Не треба нам то", "Ne treba nam to", "Не желим да чекам",
+                     "Ne želim da čekam", "Ne vidim grešku", "Не видим грешку", "Fass dich kurz"):
+            with self.subTest(what=what):
+                self.assertEqual(tidy.polarity(what), "+")
+
+
 if __name__ == "__main__":
     unittest.main()

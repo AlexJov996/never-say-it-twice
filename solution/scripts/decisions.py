@@ -8,6 +8,12 @@ Besides English it knows the common shapes in Serbian (Latin and Cyrillic, with 
 Spanish and French: "od sada", "ab sofort", "a partir de ahora", "désormais"; always / never; "we decided"; the
 reason words (jer, weil, porque, parce que). what and why stay in the language they were written in.
 
+Besides "we decided" and "always / never", it reads plain statements of what the team uses ("We use pnpm here",
+"Koristimo pnpm za sve"), "keep / leave / stay on / stick with X until <condition>", "I'd rather you never X" (the
+lead dropped: "Never X", a rule), a clause after a choice that speaks against the alternative ("Let's go with Lenis,
+GSAP alone janks on Safari": the why), and two decisions in one sentence each with its own name ("Milan decided ...;
+Petar and I agreed ..." is two records).
+
 Python 3.9+, standard library only.
 """
 import re
@@ -60,6 +66,36 @@ _SHAPES += (
                 r"bevorzuge|h(?:ä|ae)tte lieber)|prefiero|preferir[íi]a|je pr[ée]f[èée]re(?:rais)?|j'aimerais mieux)"
                 r"(?=\W|$)", _I), "preference"),
 )
+
+# What the team uses, said plainly: "We use pnpm here", "We're on Node 20", "Vitest is what we use", "The team uses
+# Tailwind", and "Koristimo pnpm", "Wir verwenden pnpm", "Usamos pnpm", "On utilise pnpm". "We're on it" is no choice.
+_WE_USE = re.compile(
+    r"^(?:(?:ok(?:ay)?|so|and|also|note|btw|fyi|here|in this (?:repo|project)),?\s+)*"
+    r"(?:we(?:'re|\s+are)\s+on\s+(?!(?:it|that|this|track|board|the\s+way|our\s+way|a\s+call|holiday|vacation|"
+    r"leave|break|lunch|top\s+of\s+it)(?!\w))|we\s+use\s+|(?:the|our)\s+team\s+uses\s+|koristimo\s+|користимо\s+|"
+    r"wir\s+(?:nutzen|verwenden|benutzen)\s+|usamos\s+|on\s+utilise\s+|nous\s+utilisons\s+)[^\s?]"
+    r"|^\S+(?:\s+\S+){0,3}\s+is\s+what\s+we\s+use\b", _I)
+# Keep something until a condition: a decision with an end.
+_KEEP = r"keep|leave|stay\s+on|stick\s+with|hold\s+on\s+to|zadr[žz]i|задржи|ostavi|остави|behalte|mant[ée]n|deja|garde|laisse"
+_KEEP_UNTIL = re.compile(r"^(?:let'?s\s+|we\s+)?(?:%s)\s+\S+\s+\S.*\s(?:until|till)\s" % _KEEP, _I)
+_SHAPES += ((_WE_USE, "decision"), (_KEEP_UNTIL, "decision"))
+
+# "I'd rather you never X", "I'd prefer you X", "I want you to never X": the lead is dropped (_you_form).
+_YOU_LEAD = re.compile(r"^(?:(?:ok(?:ay)?|so|and|also|please),?\s+)*(?:i(?:'d|\s+would)\s+(?:rather|prefer)"
+                       r"(?:\s+(?:that|if))?\s+you|i\s+(?:want|need)\s+you\s+to|i(?:'d|\s+would)\s+like\s+you\s+to)"
+                       r"\s+(?P<rest>\S.*)$", _I)
+# A choice: what a reason after it ("..., GSAP alone janks on Safari") explains.
+_CHOICE = re.compile(r"^(?:let'?s\s+(?:use|go\s+with|stick\s+with|keep|switch\s+to|move\s+to|pick|choose)|"
+                     r"we(?:'ve|\s+have)?\s+(?:just\s+)?(?:decided|agreed|chose|settled\s+on|picked|went\s+with)|"
+                     r"go\s+with|we(?:'re|\s+are)\s+going\s+with|we\s+use)\b", _I)
+# Words that speak against something: a sentence after a choice with one of them is why the choice was made.
+_AGAINST = re.compile(r"\b(?:jank\w*|lag\w*|stutter\w*|flicker\w*|glitch\w*|buggy|slow(?:er)?|broken|worse|"
+                      r"heavier|bloated|unmaintained|deprecated|abandoned|alone|doesn'?t|don'?t|can'?t|won'?t|"
+                      r"isn'?t|aren'?t|not|never|too)\b", _I)
+# Words that continue the choice after a comma, not a reason: "Use pnpm, not npm", "..., then push".
+_CONTINUING = frozenset("not instead rather or and nor then but so plus over with without for in on as unless until "
+                        "which who where when while if except only also".split())
+_LIST = re.compile(r"^[\w./@-]+(?:(?:,\s*|\s+)(?:and|or|&)\s+[\w./@-]+|,\s*[\w./@-]+)+$", _I)
 
 # Who a decision is attributed to, by name: "Priya decided", "Sara and I agreed", "per Mira", "according to the
 # build lead Mira", and the same in Serbian, German, Spanish and French. A name is a capitalised word with a lower-case
@@ -148,6 +184,17 @@ _REASON_SENTENCE = re.compile(r"^(?:%s|otherwise)(?=\W|$)" % _REASON_LEAD, _I)
 _EXPLAINING_SENTENCE = re.compile(r"^(?:it|they|that|this|those|these)\b", _I)
 
 
+_REQUEST_START = re.compile(r"^(?:please|pls|can|could|would|will|now|then|next|also|and|ok(?:ay)?|so|let'?s)\b", _I)
+
+
+def _against(sentence):
+    """A short statement, not a question or a request, that speaks against something ("GSAP alone janks on
+    Safari"): the reason for the choice before it."""
+    s = sentence.strip()
+    return (not s.endswith("?") and len(s.split()) <= 25 and not _REQUEST_START.match(s)
+            and bool(_AGAINST.search(s)))
+
+
 def _is_reason_sentence(sentence):
     """"Because ...", or a short "It breaks ..." / "They are overwritten ..." right after the statement."""
     if _REASON_SENTENCE.match(sentence):
@@ -229,14 +276,40 @@ def split_reason(sentence):
     return s, ""
 
 
-def split_until(text):
-    """("Keep the v1 client", "branch redesign merged") from "keep the v1 client until branch redesign is merged",
-    when the condition is one conditions.py can check; else (text, "never")."""
+# "until further notice" and the like end nothing: they stay in what.
+_NO_END = re.compile(r"^(?:further notice|(?:i|we|you) (?:say|tell you) otherwise|told otherwise|forever|"
+                     r"the end of time)$", _I)
+_KEEPING = re.compile(r"(?:^|\s)(?:%s)(?=\s)" % _KEEP, _I)
+# A date after a word that means "until" in Serbian, German, Spanish or French: "do 31.12.2026", "bis 31.12.2026".
+_UNTIL_DATE = re.compile(r"[\s,]+((?:do|до|bis(?:\s+zum)?|hasta(?:\s+el)?|jusqu'(?:au|à))\s+%s)$" % conditions._DMY, _I)
+
+
+def split_until(text, now=None):
+    """(what, until) from a sentence with an end: ("Keep the v1 client", "branch redesign is merged") from "keep the
+    v1 client until branch redesign is merged". The until is a condition conditions.py can check (a date in any form
+    as "after YYYY-MM-DD": "until 31.12.2026", "do 31.12.2026", "until end of January"; "while file x exists" as
+    "file x gone"); or, after keep / leave / stay on / stick with, any text, kept as written ("until the migration
+    lands": never checked, listed until retired). Else (text, "never"): "Don't merge until CI is green" is a rule
+    that holds every time, and its until is part of it."""
     m = re.search(r"[\s,]+(?:until|till|unless and until)\s+(.+)$", text, _I)
     if m:
-        form, _ = conditions.parse(m.group(1))
+        head, condition = text[: m.start()].strip(), m.group(1).strip()
+        normal = conditions.normalize(condition, now)
+        form, _ = conditions.parse(normal)
         if form not in (None, "never"):
-            return text[: m.start()].strip(), conditions.clean(m.group(1))
+            return head, normal if form == "after" else conditions.clean(condition)
+        if _KEEPING.search(" " + head) and not _NO_END.match(conditions.clean(condition)):
+            return head, conditions.clean(condition)
+    m = _UNTIL_DATE.search(text)
+    if m:
+        normal = conditions.normalize(m.group(1), now)
+        if normal.startswith("after "):
+            return text[: m.start()].strip(), normal
+    m = re.search(r"[\s,]+(?:while|as long as)\s+(.+)$", text, _I)
+    if m:
+        turned = conditions.opposite(m.group(1).strip())
+        if turned:
+            return text[: m.start()].strip(), turned
     return text, "never"
 
 
@@ -247,27 +320,87 @@ def clean_what(text):
     return text[:1].upper() + text[1:] if text else text
 
 
+def _you_form(sentence):
+    """(kind, the sentence without its lead) for "I'd rather you never X" ("never X": a rule), "I'd rather you not X"
+    ("don't X": a rule), "I'd rather you always X" (a rule), "I'd prefer you X" ("X": a preference); else None."""
+    s = sentence.strip()
+    m = _YOU_LEAD.match(s)
+    if not m or s.endswith("?") or _NOT_A_DECISION.search(s):
+        return None
+    rest = m.group("rest")
+    negated = re.match(r"(?:not|didn'?t|did\s+not|don'?t|do\s+not|wouldn'?t)\s+", rest, _I)
+    if negated:
+        return "rule", "Don't " + rest[negated.end():]
+    if re.match(r"(?:never|always)\s", rest, _I):
+        return "rule", rest
+    return "preference", rest
+
+
+def _attributed_parts(sentence):
+    """Two or more decisions in one sentence, each with its own name ("Milan decided X; Petar and I agreed Y",
+    "Milan decided X and Petar agreed Y"), as their parts; else [sentence]."""
+    parts, last = [], 0
+    for m in re.finditer(r"\s*;\s*|,?\s+and\s+", sentence):
+        if (any(p.match(sentence[m.end():]) for p in _ATTRIBUTIONS[:5])
+                and attributed_names(sentence[last:m.start()])):
+            parts.append(sentence[last:m.start()])
+            last = m.end()
+    parts.append(sentence[last:])
+    return parts if len(parts) > 1 and all(attributed_names(p) for p in parts) else [sentence]
+
+
+def _is_choice(head):
+    return bool(_CHOICE.match(_LEAD_INS[0].sub("", head.strip())))
+
+
+def _reason_after_choice(head):
+    """(choice, reason) for "Let's go with Lenis for smooth scroll, GSAP alone janks on Safari": a clause after a
+    comma that is no list and doesn't carry on the choice ("not npm", "then push"); else None."""
+    if not _is_choice(head):
+        return None
+    commas = list(re.finditer(r",\s+", head))
+    if not commas:
+        return None
+    m = commas[-1]
+    choice, tail = head[: m.start()].strip(), head[m.end():].strip()
+    words = tail.split()
+    if len(words) < 3 or words[0].lower().strip("'") in _CONTINUING or _LIST.match(tail):
+        return None
+    return choice, tail
+
+
 def find_decisions(text):
     """Decision-shaped statements in text: [{kind, what, why, said, until, by}]. A following sentence that gives the
-    reason ("Because ...") becomes the why, and is part of said. by is the names said attributes it to
-    (attributed_names), [] when it gives none."""
+    reason ("Because ...", or after a choice a short sentence against the alternative: "GSAP alone janks on
+    Safari") becomes the why, and is part of said. by is the names said attributes it to (attributed_names), []
+    when it gives none. Two decisions in one sentence, each with its own name, are two."""
     found = []
-    parts = sentences(text or "")
+    parts = [part for sentence in sentences(text or "") for part in _attributed_parts(sentence)]
     i = 0
     while i < len(parts):
         sentence = parts[i]
-        kind = kind_of(sentence)
+        you = _you_form(sentence)
+        kind, body = you if you else (kind_of(sentence), sentence)
         if kind is None:
             i += 1
             continue
-        head, why = split_reason(sentence)
+        head, why = split_reason(body)
+        if not why and kind == "decision":
+            after_choice = _reason_after_choice(head)
+            if after_choice:
+                head, why = after_choice
         said = sentence
         if not why and i + 1 < len(parts) and kind_of(parts[i + 1]) is None and _is_reason_sentence(parts[i + 1]):
             why = re.sub(r"^(?:%s)(?=\W|$)'?\s*" % _REASON_LEAD, "", parts[i + 1], flags=_I).rstrip(".!")
             said = sentence + " " + parts[i + 1]
             i += 1
+        elif (not why and kind == "decision" and _is_choice(head) and i + 1 < len(parts)
+              and kind_of(parts[i + 1]) is None and _against(parts[i + 1])):
+            why = parts[i + 1].strip().rstrip(".!")
+            said = sentence + " " + parts[i + 1]
+            i += 1
         head, until = split_until(head)
-        what = clean_what(head) or clean_what(sentence)
+        what = clean_what(head) or clean_what(body)
         found.append({"kind": kind, "what": what, "why": why, "said": said, "until": until,
                       "by": attributed_names(said)})
         i += 1

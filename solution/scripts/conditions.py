@@ -9,12 +9,20 @@ Forms (case is ignored; a leading "until"/"when" and quotes or backticks around 
 
     never                                     (also empty, "always", "forever")
     after 2027-01-31                          (also 2027-01-31T09:00Z, 2027/01/31, 31 January 2027, Jan 31 2027)
+    31.01.2027                                (day.month.year or day/month/year, a two- or four-digit year, alone
+                                              or after do / до / posle / после / nakon / bis / nach / hasta /
+                                              después de / jusqu'au / après le: all are "after 2027-01-31")
     branch redesign merged                    ("is merged", "has been merged", "merged into main")
     tag v2.0 exists                           ("is created", "is pushed")
     file src/legacy exists                    ("folder"/"dir" also fine; "the file ... exists")
     file src/legacy gone                      ("is gone", "is removed", "is deleted", "no longer exists", "is missing")
     package.json contains "vitest"            ("has", "includes")
     package.json lacks "jest"                 ("does not contain", "no longer contains")
+
+normalize(until, now) is the condition as a record keeps it: any date form as "after YYYY-MM-DD", and "end of
+January" as the last day of that month this year (next year once it is past), fixed when the record is saved; any
+other text as written. Text no form reads (free text: "when the admin ships") is kept, and is never met: the record
+holds until it is retired by hand.
 """
 import calendar
 import collections
@@ -34,8 +42,20 @@ _FILE_WORD = r"(?P<word>(?:the\s+)?(?:file|folder|directory|dir|path)\s+)"
 _GONE = r"(?:is\s+|has\s+been\s+|was\s+|gets\s+)?(?:gone|removed|deleted|missing)|no\s+longer\s+exists|does\s*n[o']t\s+exist"
 _EXISTS = r"(?:exists|is\s+there|is\s+created|is\s+added|appears)"
 
+# A date as people write it in Serbian, German, Spanish and French: day.month.year or day/month/year.
+_DMY = r"(?P<day>\d{1,2})(?P<sep>[./])(?P<month>\d{1,2})(?P=sep)(?P<year>\d{4}|\d{2})\.?"
+# Words before such a date. "do", "до", "bis", "hasta", "jusqu'au": the rule holds until that date; "posle", "после",
+# "nakon", "nach", "después de", "après le": it is stale after it. Both are the same condition, "after <date>".
+_DATE_WORDS = (r"after|past|do|до|posle|после|nakon|након|bis(?:\s+(?:zum|einschlie(?:ß|ss)lich))?|"
+               r"nach(?:\s+(?:dem|den))?|hasta(?:\s+el)?|despu[ée]s\s+(?:de(?:l|\s+el)?)|jusqu'(?:au|à|a)|"
+               r"apr[èe]s(?:\s+le)?")
+_FOREIGN_DATE = re.compile(r"^(?:(?:%s)\s+)?%s$" % (_DATE_WORDS, _DMY), re.I)
+_MONTHS = ("january february march april may june july august september october november december").split()
+_END_OF_MONTH = re.compile(r"^(?:the\s+)?end\s+of\s+(?P<month>%s)$" % "|".join(_MONTHS), re.I)
+
 _FORMS = [
     ("never", re.compile(r"^(?:never|always|forever|-|none|n/a)?$", re.I)),
+    ("after", _FOREIGN_DATE),
     ("after", re.compile(r"^(?:after|past)\s+(?P<date>.+)$", re.I)),
     ("branch", re.compile(r"^(?:the\s+)?branch\s+" + _NAME.format("name") +
                           r"\s+(?:is\s+|has\s+been\s+|was\s+|gets\s+)?merged(?:\s+(?:in)?to\s+" + _NAME.format("into") +
@@ -71,6 +91,11 @@ def parse(until):
         m = regex.match(text)
         if m:
             fields = {k: v for k, v in m.groupdict().items() if v is not None}
+            if regex is _FOREIGN_DATE:
+                iso = _dmy(fields)
+                if iso is None:
+                    continue
+                fields = {"date": iso}
             if form == "gone" and "word" not in fields and not re.search(r"[/.]", fields["path"]):
                 continue  # "the migration is gone" is about no file: without the word "file", a path needs a / or .
             fields.pop("word", None)
@@ -78,6 +103,41 @@ def parse(until):
                 fields["text"] = _unquote(fields["text"])
             return form, fields
     return None, {}
+
+
+def _dmy(fields):
+    """"YYYY-MM-DD" from the day, month and year of _DMY, or None for no such date. Day first; month first only when
+    day first can't be a date ("12/31/2026")."""
+    year = int(fields["year"])
+    year += 2000 if len(fields["year"]) == 2 else 0
+    for day, month in ((int(fields["day"]), int(fields["month"])), (int(fields["month"]), int(fields["day"]))):
+        if 1 <= month <= 12 and 1 <= day <= calendar.monthrange(year, month)[1]:
+            return "%04d-%02d-%02d" % (year, month, day)
+        if fields["sep"] == ".":
+            return None  # 12.31.2026 is no date anywhere
+    return None
+
+
+def normalize(until, now=None):
+    """The condition as a record keeps it: "after YYYY-MM-DD" for every date form ("do 31.12.2026", "31/12/26",
+    "end of January"), else until as written (stripped). "end of <month>" is the last day of that month in the year
+    of now, or the next year when that day is past."""
+    raw = " ".join((until or "").split())
+    text = clean(until)
+    m = _END_OF_MONTH.match(text)
+    if m:
+        today = time.gmtime(time.time() if now is None else now)
+        month = _MONTHS.index(m.group("month").lower()) + 1
+        year = today.tm_year
+        if (month, calendar.monthrange(year, month)[1]) < (today.tm_mon, today.tm_mday):
+            year += 1
+        return "after %04d-%02d-%02d" % (year, month, calendar.monthrange(year, month)[1])
+    form, fields = parse(until)
+    if form == "after":
+        when, has_time = parse_date(fields["date"])
+        if when is not None and not has_time:
+            return "after " + time.strftime("%Y-%m-%d", time.gmtime(when))
+    return raw
 
 
 def _unquote(text):
@@ -267,5 +327,5 @@ def opposite(until):
     return '%s %s "%s"' % (path, _OPPOSITE[form], f["text"])
 
 
-FORMS_HELP = ('never | after 2027-01-31 | branch <name> merged | tag <name> exists | file <path> exists | '
+FORMS_HELP = ('never | after 2027-01-31 (or 31.01.2027, do 31.01.2027, end of January) | branch <name> merged | tag <name> exists | file <path> exists | '
               'file <path> gone | <file> contains "<text>" | <file> lacks "<text>"')

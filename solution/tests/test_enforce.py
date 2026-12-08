@@ -656,6 +656,106 @@ class MatcherTest(unittest.TestCase):
             self.assertEqual(enforce.is_never_rule(rec), never, what)
 
 
+class FillersInFiveLanguagesTest(unittest.TestCase):
+    """Words at the end of a command phrase that only say where or how ("lokalno", "ici", "in diesem repo") are
+    dropped in Serbian, German, Spanish and French as in English, so the rule is enforced on the command itself."""
+
+    def implied(self, what):
+        return enforce.implied_commands(store.new_record("rule", what))
+
+    def test_the_place_word_is_dropped(self):
+        cases = (
+            ("Nikad ne pokreći pnpm db:push lokalno", ["pnpm db:push"]),
+            ("Nikad ne pokreći pnpm db:push u ovom repou", ["pnpm db:push"]),
+            ("Nikad ne pokreći pnpm db:push ovde, molim te", ["pnpm db:push"]),
+            ("Nikad ne pokreći pnpm db:push ručno", ["pnpm db:push"]),
+            ("Никад не покрећи `pnpm db:push` овде", ["pnpm db:push"]),
+            ("Никад не покрећи pnpm db:push локално", ["pnpm db:push"]),
+            ("Никад не покрећи pnpm db:push на овом рачунару", ["pnpm db:push"]),
+            ("Führe nie pnpm db:push lokal aus", ["pnpm db:push"]),
+            ("Nie pnpm db:push in diesem Repo ausführen", ["pnpm db:push"]),
+            ("Niemals pnpm db:push von Hand", ["pnpm db:push"]),
+            ("Nunca ejecutes pnpm db:push localmente", ["pnpm db:push"]),
+            ("Nunca ejecutes pnpm db:push en este repositorio", ["pnpm db:push"]),
+            ("Nunca ejecutes `pnpm db:push` aquí", ["pnpm db:push"]),
+            ("N'exécute jamais pnpm db:push ici", ["pnpm db:push"]),
+            ("N'exécute jamais pnpm db:push dans ce dépôt", ["pnpm db:push"]),
+            ("Ne lance jamais pnpm db:push à la main", ["pnpm db:push"]),
+        )
+        for what, patterns in cases:
+            with self.subTest(what=what):
+                self.assertEqual(self.implied(what), patterns)
+
+    def test_english_fillers_still_work_and_arguments_stay(self):
+        for what in ("Never run git stash locally", "Never run git stash here", "Never run git stash in this repo"):
+            with self.subTest(what=what):
+                self.assertEqual(self.implied(what), ["git stash"])
+        self.assertEqual(self.implied("Never run git push main"), ["git push main"])
+        self.assertEqual(self.implied("Never run sam"), ["sam"] if enforce._program("sam", True) else [])
+
+    def test_the_rule_counts_a_breach_of_the_command(self):
+        rec = store.new_record("rule", "Nikad ne pokreći pnpm db:push lokalno")
+        self.assertTrue(enforce.action_matches(rec, "Bash", {"command": "pnpm db:push"}, []))
+        self.assertFalse(enforce.action_matches(rec, "Bash", {"command": "pnpm db:seed"}, []))
+        self.assertIn("`pnpm db:push`", enforce.enforced_on(rec))
+        self.assertNotIn("lokalno", enforce.enforced_on(rec))
+
+
+class ImperativeNegationTest(unittest.TestCase):
+    """"Не дирај wiki/families/", "Fass wiki/families nicht an": an imperative with a negation is a never-rule, and
+    the path it names is what it protects."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-imp-"))
+        os.makedirs(os.path.join(self.root, "wiki", "families"))
+        os.makedirs(os.path.join(self.root, ".git"))
+        env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    RULES = ("Не дирај wiki/families/", "Ne diraj wiki/families", "Не мењај ништа у wiki/families/",
+             "Не бриши wiki/families/", "Не додај ништа у wiki/families/", "Не комитуј wiki/families/",
+             "Ne menjaj wiki/families", "Ne briši wiki/families", "Fass wiki/families nicht an",
+             "Ändere wiki/families nicht", "Lösche wiki/families nicht", "No toques wiki/families",
+             "No modifiques wiki/families", "Ne touche pas à wiki/families", "Ne supprime jamais wiki/families")
+
+    def test_each_is_a_never_rule_on_the_path(self):
+        for what in self.RULES:
+            with self.subTest(what=what):
+                rec = store.new_record("rule", what)
+                self.assertTrue(enforce.is_never_rule(rec))
+                self.assertEqual(enforce.implied_paths(rec, self.root), ["wiki/families/**"])
+                self.assertEqual(enforce.implied_commands(rec), [])
+
+    def test_an_edit_there_is_a_breach(self):
+        rec = store.new_record("rule", "Не дирај wiki/families/")
+        target = os.path.join(self.root, "wiki", "families", "a.md")
+        self.assertTrue(enforce.action_matches(rec, "Edit", {"file_path": target}, ["wiki/families/a.md"],
+                                               self.root))
+        self.assertFalse(enforce.action_matches(rec, "Read", {"file_path": target}, ["wiki/families/a.md"],
+                                                self.root))
+
+    def test_an_edit_verb_points_at_a_folder_without_a_slash(self):
+        for what in ("Не дирај wiki", "Ne diraj wiki", "No toques wiki"):
+            with self.subTest(what=what):
+                self.assertEqual(enforce.implied_paths(store.new_record("rule", what), self.root), ["wiki/**"])
+
+    def test_a_cyrillic_run_verb_names_the_command(self):
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", "Не покрећи `pnpm db:push`")),
+                         ["pnpm db:push"])
+
+    def test_i_dont_know_is_no_rule(self):
+        for what in ("Не знам зашто wiki/families пада", "Ne znam zašto wiki/families pada", "Ne mogu da nađem wiki",
+                     "Не треба ми wiki/families", "Ne želim wiki/families", "Ne vidim wiki/families"):
+            with self.subTest(what=what):
+                rec = store.new_record("rule", what)
+                self.assertFalse(enforce.is_never_rule(rec))
+                self.assertEqual(enforce.implied_paths(rec, self.root), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

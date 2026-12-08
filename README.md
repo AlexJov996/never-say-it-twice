@@ -221,8 +221,12 @@ session that plants an API key, a GitHub token and a `.env` password, then greps
 - A variable set in an earlier command (`export G=git` in one call, `$G stash` in the next) is not read; one set on the same line is.
 - A "never" rule with a condition ("Never push to main without asking me") is reminded, not enforced; `remember` says so.
 - A correction counts as a breach only with someone to blame ("you did it again"); "again, please" is a request.
-- A printed exit code is read only in the common shapes: `EXIT: 1`, `exit code 2`, `rc=1`, a bare `$?`.
+- A printed exit code is read only in the common shapes: `EXIT: 1`, `exit code 2`, `rc=1`, `kod: 1`, `Exit-Code: 2`, `código de salida: 1`, a bare `$?`; `status: 1` only when the command printed `$?`.
 - The end-of-turn hook knows decision shapes in five languages; a decision in another language is kept only when Claude saves it.
+- A Serbian "ne" / "не" before any word but a known statement (znam, mogu, treba, želim, vidim, radi …) is read as a "don't", so a rarer statement after "ne" can be taken for a rule.
+- An until date is read day first (`31.12.2026`, `31/12/26`); `end of <month>` only in English; "tomorrow" or "next week" is free text.
+- An until it can't check ("when the admin ships") never ends by itself: the record is listed at every session start until you retire it.
+- A reason in a second sentence after a choice is taken only when it speaks against something ("GSAP alone janks on Safari"); "it's nicer" is not.
 - The plugin never writes `CLAUDE.md`; it only proposes edits.
 
 ## Tests and evals

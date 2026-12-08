@@ -1,8 +1,10 @@
+import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -13,6 +15,7 @@ import store  # noqa: E402
 import tidy  # noqa: E402
 from scrub import scrub  # noqa: E402
 from tests.secrets import CHECK_PATTERNS, SECRETS  # noqa: E402
+from tests.test_hooks import HookCase, run_hook  # noqa: E402
 
 WHEN = "2026-12-07T12:30:30Z"
 
@@ -527,6 +530,39 @@ class FindRootTest(unittest.TestCase):
         self.touch("plain", "CLAUDE.md")
         plain = os.path.join(self.tmp, "plain")
         self.assertEqual(store.find_root(plain), plain)
+
+
+class FreeTextUntilTest(HookCase):
+    """An until the plugin cannot check ("when the admin ships") is kept as written: remember says so, session start
+    lists the record with it, and nothing retires it or marks it stale."""
+
+    def remember(self, until, what="Keep the v1 adapter for the admin"):
+        proc = run_hook("remember.py", {}, self.root, stdin=json.dumps(
+            {"kind": "decision", "what": what, "why": "the admin still calls it", "until": until,
+             "source": {"who": "person"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rec_id = proc.stdout.split("saved ", 1)[1].split(" ", 1)[0]
+        return proc.stdout, store.get_record(self.root, rec_id)
+
+    def test_free_text_is_kept_and_listed(self):
+        out, rec = self.remember("when the admin ships")
+        self.assertEqual(rec["until"], "when the admin ships")
+        self.assertIn("until: when the admin ships: not checkable; the record will be listed at session start with "
+                      "that condition until you retire it", out)
+        start = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("until: when the admin ships", start)
+        self.assertEqual(store.get_record(self.root, rec["id"])["status"], "active")
+        self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(store.get_record(self.root, rec["id"])["status"], "active")
+
+    def test_a_date_is_saved_as_after_the_date(self):
+        out, rec = self.remember("do 31.12.2099")
+        self.assertEqual(rec["until"], "after 2099-12-31")
+        self.assertIn('saved as until "after 2099-12-31"', out)
+        year = time.gmtime().tm_year
+        month_end = "%d-01-31" % (year if time.gmtime().tm_yday <= 31 else year + 1)
+        out, rec = self.remember("end of January", what="Keep the v2 adapter for the admin")
+        self.assertEqual(rec["until"], "after " + month_end)
 
 
 if __name__ == "__main__":

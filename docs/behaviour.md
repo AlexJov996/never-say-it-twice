@@ -17,6 +17,26 @@ your exact words. The end-of-turn hook knows the shapes in English, Serbian (Lat
 and French ("Od sada fajlove u wiki/families ne menjamo rukom, jer …"), with their reason words (jer, weil,
 porque, parce que), and keeps the record in the words you used.
 
+Besides "we decided", "always" and "never", the end-of-turn hook reads these shapes:
+
+- What the team uses, said plainly: "We use pnpm here.", "We're on Node 20.", "Vitest is what we use.", "The team
+  uses Tailwind.", and "Koristimo pnpm za sve.", "Користимо pnpm …", "Wir verwenden pnpm …", "Usamos pnpm …", "On
+  utilise pnpm …". A decision, with the sentence as its what; "We always …" and "We never …" are rules. "We used to
+  use yarn.", "Should we use pnpm?" and "We're on it." are none.
+- Keep something until an end: "Keep the v1 adapter until branch feat/x is merged" is the decision "Keep the v1
+  adapter" with until "branch feat/x is merged" (also leave, stay on, stick with).
+- "I'd rather you never auto-romanize UI text" is the rule "Never auto-romanize UI text"; "I'd rather you not …" is
+  "Don't …"; "I'd rather you always …" and "I want you to never …" are rules too; "I'd prefer you write the tests
+  first" is the preference "Write the tests first".
+- A reason after a choice: "Let's go with Lenis for smooth scroll, GSAP alone janks on Safari" has the why "GSAP
+  alone janks on Safari", also as a second sentence. After a comma it is any clause that is no list and doesn't carry
+  on the choice ("Use pnpm, not npm" stays whole; "Let's use Vite, React and Tailwind" has no why). As a second
+  sentence it must speak against something (alone, too, slow, janks, doesn't, isn't …) and be no request ("Please
+  fix the failing test" is none).
+- Two decisions in one sentence, each with its own name, are two records, each by its own name: "Milan decided we
+  keep the canvas engine; Petar and I agreed the thumbnails stay SVG" (also joined by "and"). "Petar wonders whether
+  we keep the engine" is no decision.
+
 ## Know when it ends
 
 **Knows when a rule stops applying.** A record can carry an end condition: a date, a branch merged, a tag, a file
@@ -24,6 +44,23 @@ that appears or disappears, text that a file contains or lacks. At each session 
 retires the records whose condition is now true, and tells you: "Retired `<id>`: `<what>`, because `<condition>` is
 now true." It also checks what records and `CLAUDE.md` lines point at (paths, make targets, package scripts). When
 one of those is gone, you get "Possibly stale: …" with the way to confirm or retire it.
+
+The until forms it checks: `never`; `after 2027-01-31` (also `2027/01/31`, `31 January 2027`, `Jan 31 2027`); a
+date as day.month.year or day/month/year with a two- or four-digit year (`31.01.2027`, `31/01/27`), alone or after
+`do`, `до`, `posle`, `после`, `nakon`, `bis`, `nach`, `hasta`, `después de`, `jusqu'au` or `après le`, all saved as
+`after 2027-01-31` (a rule "until" a date and a rule stale "after" it are the same condition); `end of January`,
+saved as the last day of that month this year, or next year once it is past; `branch <name> merged`; `tag <name>
+exists`; `file <path> exists` and `file <path> gone`; `<file> contains "<text>"` and `<file> lacks "<text>"`. Day
+first; a date that can only be month first (`12/31/2026`) is read that way. In a decision sentence, "until <one of
+these>" is lifted out of what, and so are "do / до / bis / hasta / jusqu'au <date>" and "while file x exists" (saved
+as `file x gone`).
+
+Anything else ("when the admin ships", "until the migration lands") is kept as written. `remember` says "until: when
+the admin ships: not checkable; the record will be listed at session start with that condition until you retire
+it". The session start lists the record with its `until:` line, and nothing retires it or marks it stale for that:
+retire it with `/never-say-it-twice:retire` when the time comes. In a decision sentence, free text after "until" is
+lifted out only after keep, leave, stay on or stick with: "Don't merge until CI is green" is a rule that holds every
+time, and "Always use pnpm until further notice" never ends.
 
 ## Only where it belongs
 
@@ -42,7 +79,12 @@ words ("the last commits on main") and right before the failing command is tried
 one part of a chain (`git branch -a && git log trunk -3`): every part of an `&&` chain counts, after a `;` only the
 last part (the chain's status is that part's), and nothing of a chain with `||`. A failure record Claude
 saves itself, with only the command it is about, gets that command's words too. A command that ends by printing its
-own non-zero exit code (`./build.sh; echo "EXIT: $?"`) counts as failed.
+own non-zero exit code (`./build.sh; echo "EXIT: $?"`) counts as failed. The labels it reads are exit, exit code,
+exit status, rc, return code, kod, izlazni kod, код, излазни код, Exit-Code, Rückgabewert, código, código de
+salida, code de sortie, and `$?=` or `?=` alone; status and statut only when the command printed `$?` itself, since
+"HTTP status 200" is no exit code. A script name is the same subject whatever its separators: `pnpm run
+check-links` failing (no such script) and `pnpm check:links` working teach "Use `pnpm check:links`, not `pnpm run
+check-links`" (check-links, check:links, check_links and checkLinks are one).
 
 ## Keep CLAUDE.md clean
 
@@ -162,6 +204,28 @@ against `rm`, Edit and Write.
 A Read is never denied by a line imported from CLAUDE.md. Reading is how Claude checks a rule, and blocking it would
 hide the project. Such a line can still remind on a Read and count it, and its block still holds for edits, writes
 and shell commands.
+
+## In five languages
+
+What the hooks read in each language besides English. The record keeps the words you used.
+
+| | Serbian (Latin, Cyrillic) | German | Spanish | French |
+|---|---|---|---|---|
+| A never-rule | nikad, nikako, nemoj, ne sme, zabranjeno; "ne" / "не" before an imperative ("Не дирај wiki/", "Ne diraj …"), but not before a statement (znam, mogu, treba, želim, vidim, radi, postoji …) | nie, niemals, kein, du darfst nie, … ist verboten; the verb first: "Führe nie … aus", "Fass … nicht an", "Ändere … nicht" | nunca, jamás, no, prohibido | ne … jamais / pas / plus, n'… jamais, jamais, il ne faut jamais |
+| Run and use verbs | pokreći, izvrši, pozovi, koristi, покрећи, изврши, користи … | ausführen, aufrufen, starten, führe, verwenden, benutzen, nutzen | ejecutes, corras, lances, uses, utilices … | lance, exécute, appelle, utilise, emploie … |
+| Edit verbs (a word after one is a path) | diraj, menjaj, briši, piši, dodaj, komituj, дирај, мењај, бриши, пиши, додај, комитуј | anfassen, fass, ändere, lösche, bearbeite, berühre | toques, modifiques, borres, edites | touche, modifie, supprime, édite |
+| Place words dropped from a command | lokalno, ovde, tu, ponovo, opet, više, ikad, ručno, sam, direktno, molim te, uopšte, u ovom repou / projektu / folderu, na ovoj mašini, на овом рачунару … | lokal, hier, wieder, nochmal, jemals, manuell, von Hand, selbst, direkt, bitte, überhaupt, in diesem Repo / Projekt / Ordner, auf dieser Maschine | localmente, aquí, de nuevo, otra vez, nunca más, manualmente, a mano, directamente, por favor, en este repo / proyecto, en esta carpeta / máquina | localement, ici, encore, à nouveau, de nouveau, manuellement, à la main, directement, s'il te plaît, dans ce repo / dépôt / projet / dossier, sur cette machine |
+| A qualifier (the rule is only reminded) | bez, osim, samo, pre, posle, van, izvan | ohne, außer, nur, vor, nach, außerhalb | sin, salvo, excepto, sólo, antes, después, fuera | sans, sauf, seulement, avant, après, hors |
+| A date in until | do / до / posle / после / nakon 31.12.2026 | bis / nach 31.12.2026 | hasta el / después de 31/12/2026 | jusqu'au / après le 31/12/2026 |
+| A printed exit code | kod: 1, izlazni kod: 1, код: 1, излазни код: 1 | Exit-Code: 1, Rückgabewert: 1 | código: 1, código de salida: 1 | code de sortie: 1, statut: 1 (with `$?`) |
+| Decision shapes | od sada, odlučili smo, koristimo X, radije bih, jer | ab sofort, wir haben entschieden, wir verwenden X, ich bevorzuge, weil | a partir de ahora, hemos decidido, usamos X, prefiero, porque | désormais, nous avons décidé, on utilise X, je préfère, parce que |
+
+"Nikad ne pokreći pnpm db:push lokalno", "Никад не покрећи `pnpm db:push` овде", "Führe nie pnpm db:push lokal
+aus", "Nunca ejecutes pnpm db:push localmente" and "N'exécute jamais pnpm db:push ici" are all enforced on
+`pnpm db:push`. A place word is dropped only at the end and never as the program itself ("Never run sam" is about
+sam); a word that is an argument stays ("Never run git push main" is `git push main`). "Не дирај wiki/families/",
+"Fass wiki/families nicht an", "No toques wiki/families" and "Ne touche pas à wiki/families" all count an edit under
+`wiki/families/`.
 
 ## No secrets
 

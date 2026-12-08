@@ -63,22 +63,28 @@ def complete(data):
 
 
 def settle_until(rec, root):
-    """Check the until condition now. Returns a note for Claude, or "". "until file src/legacy exists", saved while
-    src/legacy exists, can only mean "while it exists", so it is turned around (to "file src/legacy gone"; the same
-    for "contains"). Any other condition that is already true is kept, with a warning."""
-    until = rec["until"]
+    """Check the until condition now. Returns a note for Claude, or "". A date in any form ("do 31.12.2026", "end of
+    January") is saved as "after YYYY-MM-DD" (conditions.normalize). Free text ("when the admin ships") is kept as
+    written: the record is listed at every session start with it until retired by hand. "until file src/legacy
+    exists", saved while src/legacy exists, can only mean "while it exists", so it is turned around (to "file
+    src/legacy gone"; the same for "contains"). Any other condition that is already true is kept, with a warning."""
+    written = rec["until"]
+    until = rec["until"] = conditions.normalize(written)
+    saved_as = ('note: until "%s" was saved as until "%s".' % (" ".join(written.split()), until)
+                if until != " ".join(written.split()) else "")
     result = conditions.evaluate(until, root)
     if result.state == conditions.UNKNOWN and conditions.parse(until)[0] is None:
-        return ('note: until "%s" is not a condition the plugin can check, so the record holds until retired by '
-                "hand. Forms it checks: %s." % (result.condition, conditions.FORMS_HELP))
+        return ("until: %s: not checkable; the record will be listed at session start with that condition until you "
+                "retire it. Forms the plugin checks: %s." % (until, conditions.FORMS_HELP))
     if result.state != conditions.MET:
-        return ""
+        return saved_as
     turned = conditions.opposite(until) if conditions.parse(until)[0] in ("exists", "contains") else None
     if turned and conditions.evaluate(turned, root).state == conditions.NOT_MET:
         rec["until"] = turned
         return ('note: until "%s" is already true now, so it was saved as until "%s": the record holds while it '
                 "is so, and is retired when that changes." % (result.condition, turned))
-    return ('warning: until "%s" is already true now, so the record will be retired at the next session start. If '
+    return (saved_as + (" " if saved_as else "") +
+            'warning: until "%s" is already true now, so the record will be retired at the next session start. If '
             "that is not what was meant, save it again with the same id and a corrected until." % result.condition)
 
 
