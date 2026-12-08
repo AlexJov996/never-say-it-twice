@@ -376,6 +376,24 @@ class SessionStartTidyTest(TidyCase):
     def tidy_lines(self, out):
         return [l for l in out.splitlines() if l.startswith("- Tidy:")]
 
+    def test_a_contradiction_carries_the_line_it_would_become(self):
+        # Without it, Claude words the replacement itself and drifts ("Use pnpm (not yarn) to install packages").
+        self.claude_md("# Shop\n\n- Use yarn to install packages.\n- Run the tests with `node test.js`.\n")
+        rec = self.decide("Use pnpm, not yarn", why="yarn kept breaking the workspace links")
+        out = self.start()
+        [line] = self.tidy_lines(out)
+        self.assertTrue(line.startswith('- Tidy: CLAUDE.md line 3 contradicts record %s "Use pnpm, not yarn" (person, '
+                                        % rec["id"]), line)
+        self.assertRegex(line, r'\(person, \d{4}-\d\d-\d\d\) → "- Use pnpm to install packages\."$')
+        self.assertNotIn("Propose", out)
+        self.assertIn(QUIET, out)
+
+    def test_a_duplicate_carries_no_replacement(self):
+        self.claude_md("# x\n\n- Never commit directly to main.\n- Keep functions short.\n"
+                       "- Never commit directly to main.\n")
+        [line] = self.tidy_lines(self.start())
+        self.assertEqual(line, "- Tidy: CLAUDE.md line 5 repeats line 3.")
+
     def test_runs_when_the_store_changed_and_prints_findings_only(self):
         self.claude_md()
         self.assertNotIn("Tidy:", self.start())

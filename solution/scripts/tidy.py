@@ -552,14 +552,31 @@ def report(root):
 def session_start_lines(root, limit=SESSION_START_LINES, dead_pointers=()):
     """What session start says about tidying. Duplicates and contradictions (only when the store or CLAUDE.md
     changed since the last run) and dead_pointers (the stale check's CLAUDE.md lines, every session start) are one
-    short line each, without the edit to propose (that stays in tidy): limit lines at most, then one "N more"
-    line. Long lines and an over-long file are one line in total that only counts them: never a list."""
+    short line each, without the edit to propose (that stays in tidy), except that a contradiction ends with the
+    line it would become (short_replacement): limit lines at most, then one "N more" line. Long lines and an
+    over-long file are one line in total that only counts them: never a list."""
     found = changed_findings(root)
-    lines = ["Tidy: " + f.summary for f in found if f.kind in ("duplicate", "contradiction")] + list(dead_pointers)
+    lines = ["Tidy: " + (f.summary.rstrip(".") + short_replacement(f) if short_replacement(f) else f.summary)
+             for f in found if f.kind in ("duplicate", "contradiction")]
+    lines += list(dead_pointers)
     if len(lines) > limit:
         lines = lines[:limit] + ["Tidy: %d more; run %s for all of them." % (len(lines) - limit, COMMAND)]
     size = size_line(found)
     return lines + ([size] if size else [])
+
+
+SHORT_REPLACEMENT = 160
+
+
+def short_replacement(finding):
+    """' → "<new line>"' after a contradiction whose edit replaces one line with one short line, else "". Without
+    it, Claude words the replacement itself, and the words drift from what the record says."""
+    if finding.kind != "contradiction" or not finding.proposal:
+        return ""
+    new = finding.proposal[3]
+    if not new or "\n" in new or len(new.strip()) > SHORT_REPLACEMENT:
+        return ""
+    return ' → "%s"' % new.strip()
 
 
 def changed_findings(root):

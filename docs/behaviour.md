@@ -110,7 +110,9 @@ forbids, with the words after it (see Block repeat breaches): "Never run `git pu
 ("two"), say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass runs at the next session
 start and stays short: duplicates, contradictions and `CLAUDE.md` lines that point at something gone, one short line
 each without the edit to propose ("Tidy: CLAUDE.md line 34 repeats line 3.", "Possibly stale: CLAUDE.md line 5 (…):
-the make target "test" … is no longer there."), three at most and then "Tidy: N more; run /never-say-it-twice:tidy
+the make target "test" … is no longer there."), except that a contradiction ends with the one short line it would
+become ("Tidy: CLAUDE.md line 3 contradicts record dec-… "Use pnpm, not yarn" (person, 2026-12-08) → "- Use pnpm to
+install packages.""), so Claude proposes the record's words and not its own; three at most and then "Tidy: N more; run /never-say-it-twice:tidy
 for all of them."; and the overlong lines and an overlong file in one line that only counts them ("Tidy: CLAUDE.md
 has 28 lines over 200 characters; run /never-say-it-twice:tidy to see them."), never a list. Records marked possibly
 stale and retired records keep their own lines. Claude is told to mention these, one short line each, only when your
