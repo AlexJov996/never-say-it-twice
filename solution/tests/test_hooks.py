@@ -260,6 +260,63 @@ class PromptSubmitTest(HookCase):
         self.assertRegex(data["source"]["when"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
+class CorrectionTest(HookCase):
+    """The person saying a never-rule was broken counts as a breach of it, like a matched tool call."""
+
+    def say(self, prompt):
+        return self.hook("prompt_submit.py", {"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+
+    def npm_rule(self):
+        return self.add("Never use npm, we use pnpm", kind="rule", why="npm's lockfile breaks CI")
+
+    def test_a_correction_counts_a_breach_and_says_which_rule(self):
+        rec = self.npm_rule()
+        out = self.say("you used npm again, I told you we use pnpm")
+        stored = store.get_record(self.root, rec["id"])
+        self.assertEqual((stored["breaches"], stored["enforce"]), (1, "remind"))
+        self.assertIn(rec["id"], out)
+        self.assertIn("Never use npm, we use pnpm", out)
+        self.assertIn("Breach 1 of 2", out)
+        self.assertIn("counted as a breach", out)
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.assertIn('breach %s: session %s: said by the person "you used npm again, I told you we use pnpm"'
+                      % (rec["id"], SESSION), log)
+
+    def test_a_second_correction_makes_it_block(self):
+        rec = self.npm_rule()
+        self.say("you used npm again, I told you we use pnpm")
+        out = self.say("npm AGAIN? how many times do I have to say pnpm")
+        stored = store.get_record(self.root, rec["id"])
+        self.assertEqual((stored["breaches"], stored["enforce"]), (2, "block"))
+        self.assertIn("From now on the plugin blocks it", out)
+
+    def test_corrections_in_other_languages(self):
+        for prompt in ("opet si koristio npm, rekao sam pnpm", "schon wieder npm, ich habe pnpm gesagt",
+                       "otra vez npm, te dije pnpm", "encore npm, je t'ai dit pnpm"):
+            with self.subTest(prompt):
+                rec = self.npm_rule()
+                self.say(prompt)
+                self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 1)
+                store.retire(self.root, rec["id"], "next language")
+
+    def test_no_cue_or_no_rule_counts_nothing(self):
+        rec = self.npm_rule()
+        self.add("Never run the deploy script by hand", kind="rule")
+        for prompt in ("please run the tests again", "we use pnpm and npm is fine for the docs site"):
+            with self.subTest(prompt):
+                out = self.say(prompt)
+                self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 0)
+                self.assertNotIn("counted as a breach", out)
+
+    def test_a_correction_that_fits_two_rules_equally_counts_nothing(self):
+        a = self.add("Never deploy to staging on Fridays", kind="rule")
+        b = self.add("Never seed the staging database with production data", kind="rule")
+        self.assertEqual([store.get_record(self.root, r["id"])["status"] for r in (a, b)], ["active", "active"])
+        out = self.say("I told you: no staging deploy, and no staging database seeding")
+        self.assertEqual([store.get_record(self.root, r["id"])["breaches"] for r in (a, b)], [0, 0])
+        self.assertNotIn("counted as a breach", out)
+
+
 class StopTest(HookCase):
     def stop(self, entries, **extra):
         data = {"hook_event_name": "Stop", "transcript_path": self.transcript(entries), "stop_hook_active": False}

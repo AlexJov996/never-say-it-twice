@@ -317,7 +317,20 @@ def deny_reason(records):
     return " ".join(parts)
 
 
-def breach_note(records):
+def breach_note(records, said_by_person=False):
+    """The note for Claude about each breach just counted. said_by_person: counted because the person said the rule
+    was broken (prompt_submit.py), not because a call matched."""
+    if said_by_person:
+        lines = []
+        for rec in records:
+            line = ('never-say-it-twice: the person says the rule %s ("%s") was broken, so that is counted as a breach'
+                    % (rec["id"], rec["what"]))
+            if rec["enforce"] == "block":
+                line += " (%d times now). From now on the plugin blocks it." % rec["breaches"]
+            else:
+                line += ". Breach %d of %d: one more and the plugin blocks it." % (rec["breaches"], store.BLOCK_AT)
+            lines.append(line + " Own the mistake, and keep the rule from here on.")
+        return "\n".join(lines)
     lines = []
     for rec in records:
         if rec["enforce"] == "block":

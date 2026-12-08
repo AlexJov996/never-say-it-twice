@@ -3,7 +3,13 @@
 preference, rule or the reason behind one, Claude saves a record in .claude/memory/records/ by piping the record
 template printed here (time, session and a fresh id already filled in) into scripts/remember.py.
 
-It also brings back records whose applies.tasks words appear in the prompt, once per session."""
+It also brings back records whose applies.tasks words appear in the prompt, once per session.
+
+When the person says a never-rule was broken ("you used npm again", "I told you we use pnpm", "how many times do I
+have to say"), that counts as a breach of the rule, as a matched tool call does (counted_correction), so the rule
+blocks at two. The prompt must hold a correction cue and fit one never-rule better than any other: at least two
+topic words shared, or one when no other never-rule shares any. A prompt that fits none, or two equally, counts
+nothing and says nothing."""
 import os
 import re
 import sys
@@ -11,9 +17,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import capture  # noqa: E402
+import enforce  # noqa: E402
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
+from scrub import scrub  # noqa: E402
 
 INSTRUCTION = (
     "never-say-it-twice: if this message states a decision, preference, rule or fact about how this project works, "
@@ -46,6 +54,53 @@ def claude_md_instruction():
             "once they accept: replace the line it contradicts, never add a second line that says otherwise.")
 
 
+# The person saying a rule was broken, in English, Serbian (Latin, Cyrillic), German, Spanish and French.
+CORRECTION_CUE = re.compile(
+    r"(?<!\w)(?:again|i\s+told\s+you|i\s+(?:'ve|have)?\s*said|we\s+(?:agreed|said)|stop\s+doing|how\s+many\s+times|"
+    r"opet|rekao\s+sam|rekla\s+sam|rekli\s+smo|dogovorili\s+smo|опет|рекао\s+сам|рекла\s+сам|рекли\s+смо|"
+    r"schon\s+wieder|ich\s+hab(?:e|')?\s+(?:(?:dir|euch|es|das)\s+)?(?:doch\s+)?(?:\S+\s+){0,4}gesagt|wir\s+haben\s+gesagt|"
+    r"otra\s+vez|te\s+(?:lo\s+)?dije|os\s+dije|ya\s+dijimos|encore|je\s+(?:te\s+l'|t'|vous\s+)ai\s+dit|"
+    r"on\s+a\s+dit)(?!\w)", re.I)
+# Words of the cue itself, or that say what was done rather than what about: they never make a prompt fit a rule.
+_CUE_WORDS = frozenset("""
+    told said say saying agreed many time run ran edit edited change changed file thing again wieder schon ich habe
+    hab gesagt opet rekao rekla rekli smo sam dogovorili опет рекао рекла рекли смо сам otra vez dije dijimos encore
+    dit
+""".split())
+
+
+def corrected_rule(root, prompt):
+    """The one active never-rule a correction in prompt is about, or None."""
+    if not CORRECTION_CUE.search(prompt or ""):
+        return None
+    words = store.topic_words(prompt) - _CUE_WORDS
+    scored = []
+    for rec in store.load_records(root, status="active"):
+        if enforce.is_never_rule(rec):
+            shared = len(store.topic_words(rec["what"]) & words)
+            if shared:
+                scored.append((shared, rec))
+    if not scored:
+        return None
+    top = max(n for n, _ in scored)
+    best = [rec for n, rec in scored if n == top]
+    if len(best) != 1 or (top < 2 and len(scored) > 1):
+        return None
+    return best[0]
+
+
+def counted_correction(hook_input):
+    """Count a breach of the never-rule the person says was broken; the note for Claude, or None."""
+    root = store.project_root(hook_input)
+    prompt = hook_input.get("prompt") or ""
+    rec = corrected_rule(root, prompt)
+    if rec is None:
+        return None
+    said = 'said by the person "%s"' % store._one_line(scrub(prompt), 120)
+    rec = store.record_breach(root, rec["id"], hook_input.get("session_id"), said, ran=False)
+    return enforce.breach_note([rec], said_by_person=True)
+
+
 def task_records(hook_input):
     """Active records whose applies.tasks match this prompt and that weren't shown yet this session."""
     prompt = hook_input.get("prompt") or ""
@@ -56,6 +111,9 @@ def task_records(hook_input):
 
 def build(hook_input):
     parts = []
+    correction = counted_correction(hook_input)
+    if correction:
+        parts += [correction, ""]
     records = task_records(hook_input)
     if records:
         parts.append("never-say-it-twice: project memory for this task (agreed earlier; follow it):")

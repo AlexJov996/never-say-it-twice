@@ -779,9 +779,10 @@ def retire(root, rec_id, reason="", status="retired"):
 BLOCK_AT = 2  # breaches after which a rule stops reminding and starts blocking
 
 
-def record_breach(root, rec_id, session, action):
-    """Count one breach of a rule: breaches + 1, logged with the session and what was run. At BLOCK_AT the rule's
-    enforce becomes block. Returns the record as stored."""
+def record_breach(root, rec_id, session, action, ran=True):
+    """Count one breach of a rule: breaches + 1, logged with the session and what was run (ran=False: action is
+    what the person said, as 'said by the person "..."'). At BLOCK_AT the rule's enforce becomes block. Returns the
+    record as stored."""
     with _locked(root):
         rec = get_record(root, rec_id)
         if rec is None:
@@ -791,7 +792,8 @@ def record_breach(root, rec_id, session, action):
         if switched:
             rec["enforce"] = "block"
         rec = write_record(root, rec)
-        append_log(root, "breach", rec_id, "session %s ran %s (breach %d)" % (session or "-", action, rec["breaches"]))
+        append_log(root, "breach", rec_id, "session %s%s %s (breach %d)" % (session or "-", " ran" if ran else ":",
+                                                                           action, rec["breaches"]))
         if switched:
             append_log(root, "enforce-block", rec_id, "broken %d times: from now on it blocks instead of reminding"
                        % rec["breaches"])
