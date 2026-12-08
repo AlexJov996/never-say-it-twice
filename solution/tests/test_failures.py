@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -448,6 +449,49 @@ class NotFoundLearnTest(unittest.TestCase):
         with open(os.path.join(self.root, "src", "typo.ts"), "w") as f:
             f.write("x\n")
         self.assertIsNone(self.deny_reason("git checkout -- src/typo.ts"))  # the file is there now
+
+    # The sonnet run of 04-failure: the failing part's error went to stdout with 2>&1, and the chain went on, so
+    # Claude Code reported the call as a success.
+    CHAIN = 'git log main -3 --oneline 2>&1; echo "---"; git branch -a'
+    CHAIN_OUT = UNKNOWN_MAIN + "\n---\n* trunk\n"
+
+    def test_a_not_found_error_inside_a_chain_that_went_on_is_kept(self):
+        self.post(self.CHAIN, stdout=self.CHAIN_OUT)
+        [item] = failures.load_pending(self.root)
+        self.assertEqual(item["command"], "git log main -3 --oneline")
+        self.stop()
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "`git log main` fails here: there is no branch or revision `main` here "
+                                      "(branches: trunk)")
+        self.assertIsNotNone(self.deny_reason("git log main -3"))
+
+    def test_the_working_form_later_in_the_same_chain_is_learned(self):
+        out = self.post("git log main -3 2>&1; git log trunk -3", stdout=UNKNOWN_MAIN + "\nabc123 subject\n")
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "Use `git log trunk -3`, not `git log main -3`: there is no branch or revision "
+                                      "`main` here")
+        self.assertIn("learned from the failure", out)
+
+    def test_not_found_text_a_command_only_shows_is_no_failure(self):
+        # The error is in a file, a grep result or another program's output, not from the part that names it.
+        for command in ("cat notes.txt; git branch -a", "grep -r 'unknown revision' docs; echo done",
+                        "echo main; cat notes.txt"):
+            with self.subTest(command=command):
+                self.post(command, stdout=self.CHAIN_OUT)
+                self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_not_found_text_for_a_thing_that_exists_is_no_failure(self):
+        subprocess.run(["git", "branch", "main"], cwd=self.root, check=True)
+        self.post(self.CHAIN, stdout=self.CHAIN_OUT)
+        self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_a_missing_script_inside_a_chain_is_kept(self):
+        with open(os.path.join(self.root, "package.json"), "w") as f:
+            json.dump({"scripts": {"test": "node t.js"}}, f)
+        self.post("pnpm run lint 2>&1; echo exit $?",
+                  stdout=' ERR_PNPM_NO_SCRIPT  Missing script: lint\nexit 0\n')
+        [item] = failures.load_pending(self.root)
+        self.assertEqual(item["command"], "pnpm run lint")
 
     def test_a_failure_record_with_no_missing_thing_is_never_denied(self):
         self.post("npm test", error=NPM_ERROR)

@@ -98,7 +98,12 @@ trunk -3`, not `git log main -3`: there is no branch or revision `main` here". W
 followed, such a failure is kept anyway while the thing is still missing, with what does exist: "`git log main` fails
 here: there is no branch or revision `main` here (branches: trunk)", or "(scripts: check:links, test)". A working
 form found later replaces that record. Any other failure (a failing test, a build error) waits for a working form
-as before. A pattern skips options and keeps what the command is about: `git log -3 --format=%h main --` is `git log
+as before. A not-found error is seen inside a chain too, when the
+chain went on after the part that printed it and Claude Code reported success (`git log main -3 2>&1; git branch
+-a`): that part is kept as failed if it names the missing thing, its program is one that prints such errors (git,
+a package manager, make, Python) and the thing is checked to be missing right then. A `cat`, `grep` or `echo` that
+only shows such text counts for nothing. A working form later in the same chain (`git log main -3 2>&1; git log
+trunk -3`) teaches the record at once. A pattern skips options and keeps what the command is about: `git log -3 --format=%h main --` is `git log
 main`, so it covers the same mistake written with other options and never `git log -3 trunk`. When Claude or you
 reword a failure record, the new one keeps the old one's command patterns as well, so it still comes back before
 the same command; a rule that replaces a rule keeps only its own, since it may narrow what it forbids. In any Bash

@@ -58,6 +58,9 @@ def learn_from_bash(hook_input):
         output = (response.get("stderr") or "") + "\n" + (response.get("stdout") or "")
         failures.save_pending(root, command, output, session_id)
         return None
+    chained = failures.missing_in_chain(root, response, command)
+    if chained:  # a part failed and the chain went on: keep it; a later part may be the working form
+        failures.save_pending(root, chained[0], chained[1], session_id)
     learned = failures.learn_from_success(root, command, session_id)
     if not learned:
         return None

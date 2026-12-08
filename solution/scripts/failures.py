@@ -135,6 +135,40 @@ def failed_in_output(tool_response, command=None):
     return False
 
 
+# The programs that print each kind of not-found error; a command is its own program.
+_KIND_PROGRAMS = {"revision": ("git",), "pathspec": ("git",), "script": ("npm", "pnpm", "yarn", "bun"),
+                  "make target": ("make", "gmake"), "module": ("python", "python3", "pip", "pip3", "uv")}
+
+
+def missing_in_chain(root, tool_response, command):
+    """For a chain Claude Code reported as a success: (the part, the output) when a part that the chain went on
+    after (; || or a new line) printed a not-found error about a thing that part names, from a program that prints
+    such errors, and the thing is checked to be missing now ("git log main -3 2>&1; git branch -a"). None otherwise:
+    a command that only shows such text (cat, grep, echo) or names nothing missing is no failure."""
+    if not isinstance(command, str) or _plugin_command(command):
+        return None
+    response = tool_response or {}
+    output = (response.get("stderr") or "") + "\n" + (response.get("stdout") or "")
+    found = missing(output.splitlines())
+    if found is None:
+        return None
+    kind, name = found
+    pieces = _split_chain(command)
+    for i, (piece, _) in enumerate(pieces[:-1]):
+        if pieces[i + 1][1] not in (";", "\n", "||"):
+            continue
+        words = _words(piece)
+        if not words:
+            continue
+        program = os.path.basename(words[0])
+        fits = program == name if kind == "command" else program in _KIND_PROGRAMS.get(kind, ())
+        if fits and (kind == "command" or name in words[1:]):
+            if exists_now(root, found) is False:
+                return piece.strip(), output
+            return None
+    return None
+
+
 def main_part(command):
     """The simple command that matters in a chain: the first one that isn't cd/export/... ("cd app && npm test"
     -> "npm test"; "npm test 2>&1 | tail" -> "npm test"). None for any other pipeline (its exit status is the

@@ -21,7 +21,7 @@ output and anything set up outside the project (a git remote) sit next to `proje
 so a failure can be looked at. Every run appends one line to `runs.jsonl`
 (`{"date", "job", "result": "pass" | "fail", "dir"}`), and the line below is rewritten from the latest run of each job.
 
-Latest result: **7/7 passed** (01-remember pass, 02-expire pass, 03-scope pass, 04-failure pass, 05-tidy pass, 06-block pass, 07-written pass; latest run 2026-12-08T20:05:10Z).
+Latest result: **7/7 passed** (01-remember pass, 02-expire pass, 03-scope pass, 04-failure pass, 05-tidy pass, 06-block pass, 07-written pass; latest run 2026-12-08T20:20:55Z).
 
 These checks look at what the plugin keeps. [compare/](compare/README.md) runs the same seven scenarios with the
 plugin and without it, and checks only what Claude does in session 2: what it says and the commands it calls. It
