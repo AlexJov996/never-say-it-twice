@@ -326,6 +326,14 @@ class ImpliedCommandTest(unittest.TestCase):
         self.assert_implied("Never force push to main", ["git push --force main"],
                             self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
 
+    def test_dash_f_is_force_too(self):
+        self.assert_implied("Never force-push to main", ["git push --force main"],
+                            ["git push -f origin main", "git push origin main -f", "git push -fu origin main",
+                             "git push --force origin main", "git push --force-with-lease origin main"],
+                            ["git push origin main", "git push -f origin develop"])
+        self.assert_implied("Never git push --force in this repo", ["git push --force"],
+                            ["git push -f", "git -c x=y push -f"], ["git push", "git push origin main"])
+
     def test_push_alone_is_git_push(self):
         self.assert_implied("Never push --force to main", ["git push --force main"],
                             self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)

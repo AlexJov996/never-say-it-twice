@@ -236,9 +236,9 @@ def _command_match(pattern, command):
     "git -C . stash", "git --no-pager stash" and "git -c core.pager=cat stash" are "git stash" (an option that
     takes a value takes the next word with it, per _VALUE_OPTIONS). Every later pattern word must come after
     them: an option (a word starting with "-") anywhere, any other word in order. Each word is a glob
-    ("--force*" also takes --force-with-lease). So "git push origin main --force" matches "git push --force*" and
-    "git push --force* main", and "git push origin main", "git commit -m 'git push --force'", "git log stash" and
-    "echo git push --force" do not. A pattern that is only "*" matches every command."""
+    ("--force*" also takes --force-with-lease, "-f*" takes -f and -fu). So "git push origin main --force" matches
+    "git push --force*" and "git push --force* main", and "git push origin main", "git commit -m 'git push
+    --force'", "git log stash" and "echo git push --force" do not. A pattern that is only "*" matches every command."""
     pattern_words = pattern.split()
     if pattern_words and pattern_words[-1] == "*":
         pattern_words = pattern_words[:-1]

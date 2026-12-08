@@ -64,6 +64,7 @@ names: "Never run git stash in this repo" counts `git stash`, `git stash pop` an
 project-wide rule. Script names keep their colons ("Never run `pnpm db:export`"). A branch after "to", "on" or
 "onto" is part of the pattern without the preposition: "Never force-push to main" counts
 `git push --force origin main` and `git push origin main --force-with-lease`, not a force-push to another branch.
+It counts -f too: `git push -f origin main` and `git push -fu origin main` are force-pushes.
 A rule that names no command gets one from the path it names, when that path is in the project: "Don't touch
 wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read), and a
 sentence about a path that isn't there counts nothing. Rules in Serbian, German, Spanish and French are read the

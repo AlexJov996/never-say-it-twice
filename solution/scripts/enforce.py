@@ -271,12 +271,17 @@ def paths_it_touches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None)
     return list(rel_paths) if _may_touch_paths(rec, tool_name) else []
 
 
+_FORCE_GLOB = re.compile(r"(?<!\S)--force\*(?!\S)")
+
+
 def _implied_match(rec, tool_name, tool_input):
     command = (tool_input or {}).get("command")
     if tool_name != "Bash" or not isinstance(command, str):
         return False
     # "--force" said is any git force: --force-with-lease and --force-if-includes too.
     patterns = [re.sub(r"(?<!\S)--force(?!\S)", "--force*", p) for p in implied_commands(rec)]
+    # -f is the same flag: "-f*" takes "-f" and short options bundled after it ("-fu").
+    patterns += [_FORCE_GLOB.sub("-f*", p) for p in patterns if _FORCE_GLOB.search(p)]
     return any(scopes._command_match(p, command) for p in patterns)
 
 
