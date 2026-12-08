@@ -244,7 +244,8 @@ aus", "Nunca ejecutes pnpm db:push localmente" and "N'exécute jamais pnpm db:pu
 `pnpm db:push`. A place word is dropped only at the end and never as the program itself ("Never run sam" is about
 sam); a word that is an argument stays ("Never run git push main" is `git push main`). "Не дирај wiki/families/",
 "Fass wiki/families nicht an", "No toques wiki/families" and "Ne touche pas à wiki/families" all count an edit under
-`wiki/families/`.
+`wiki/families/`, whether it was remembered or written as a line in CLAUDE.md: session start imports such a line like
+an English one.
 
 ## No secrets
 

@@ -37,6 +37,9 @@ _EDIT_VERB = re.compile(r"\b(?:edit|edits|editing|hand-edit|change|changes|chang
                         r"write|writing|overwrite|overwriting|delete|deleting|remove|removing|rename|renaming|move|"
                         r"moving|update|updating|create|creating|add|adding|alter|altering|read|reading|open|"
                         r"opening)\b", re.I)
+# The edit verbs of the other four languages (tidy.FOREIGN_EDIT_VERBS). They can sit in the negation itself ("Fass
+# wiki/families nicht an", "Ne touche pas à wiki/families"), so they are looked for in the whole forbidden clause.
+_FOREIGN_EDIT_VERB = re.compile(r"(?<!\w)(?:%s)(?!\w)" % tidy.FOREIGN_EDIT_VERBS, re.I)
 _PATHS_KEY = re.compile(r"^\s*paths\s*:")
 _SKIPPED_FILE = ".written-skipped"
 
@@ -93,7 +96,9 @@ def _names(body, root):
     if enforce.named_commands(probe):
         return "command"
     forbidden = enforce._forbidden_part(probe)
-    if forbidden and _EDIT_VERB.search(forbidden[1]) and enforce._named_paths(probe, root):
+    edits = forbidden and (_EDIT_VERB.search(forbidden[1])
+                           or _FOREIGN_EDIT_VERB.search(forbidden[0].group(0) + " " + forbidden[1]))
+    if edits and enforce._named_paths(probe, root):
         return "path"
     return None
 

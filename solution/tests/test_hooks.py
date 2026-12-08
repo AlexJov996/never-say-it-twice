@@ -1480,3 +1480,352 @@ class LanguagesAndQuietStartTest(HookCase):
         self.assertFalse([l for l in tidy_lines if rec_id in l or "admin" in l])
         self.assertNotIn("Propose", out)
         self.assertEqual(store.get_record(self.root, rec_id)["status"], "active")  # never marked stale
+
+
+class FindingsRegressionTest(HookCase):
+    """One end-to-end test per finding F1-F22: a temp project built here, the hook scripts run as Claude Code runs
+    them, and the store and the hook output checked."""
+
+    QUIET = ("Mention these in one short line each only if the person's prompt is about CLAUDE.md or the project "
+             "memory; otherwise do what was asked and say nothing about them.")
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def remember(self, kind, what, **fields):
+        record = {"kind": kind, "what": what, "source": {"who": "person"}}
+        record.update(fields)
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps(record))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stdout
+
+    def start(self):
+        return self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+
+    def prompt(self, text):
+        return self.hook("prompt_submit.py", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def call(self, script, event, tool, tool_input, **extra):
+        data = {"hook_event_name": event, "tool_name": tool, "tool_input": tool_input, "tool_response": {}}
+        data.update(extra)
+        out = self.hook(script, data)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+
+    def bash_after(self, command):
+        """PostToolUse for a Bash call: the context it adds, "" when none."""
+        return self.call("post_tool_use.py", "PostToolUse", "Bash", {"command": command}).get("additionalContext", "")
+
+    def decision_before(self, tool, tool_input):
+        return self.call("pre_tool_use.py", "PreToolUse", tool, tool_input).get("permissionDecision")
+
+    def active(self):
+        return {r["what"]: r for r in store.load_records(self.root, status="active")}
+
+    def wide_block(self, out):
+        self.assertIn("Project-wide records", out)
+        return out.split("Project-wide records", 1)[1]
+
+    def test_f01_package_scripts(self):
+        self.write("package.json", json.dumps({"scripts": {"db:push": "prisma db push", "db:sync": "pnpm db:push"}}))
+        rule = "Never run `pnpm db:push` here."
+        saved = self.remember("rule", rule)
+        for spelling in ("`pnpm db:push`", "`pnpm run db:push`", "`prisma db push`", "`npx prisma db push`"):
+            self.assertIn(spelling, saved)
+        self.assertIn("Breach 1 of 2", self.bash_after("npm run db:sync"))  # a script that calls the script
+        self.assertIn("blocks", self.bash_after("npx prisma db push"))  # what the script runs
+        self.assertEqual(self.decision_before("Bash", {"command": "yarn db:push"}), "deny")
+        self.assertNotEqual(self.decision_before("Bash", {"command": "pnpm test"}), "deny")
+        self.assertEqual(self.active()[rule]["breaches"], 2)
+
+    def test_f02_serbian_filler(self):
+        rule = "Nikad ne pokreći pnpm db:push lokalno"
+        saved = self.remember("rule", rule)
+        self.assertIn("`pnpm db:push`", saved)
+        self.assertNotIn("lokalno`", saved)
+        self.assertIn("enforced on: Bash `pnpm db:push`", self.wide_block(self.start()))
+        self.assertIn("Breach 1 of 2", self.bash_after("pnpm db:push"))
+        self.assertEqual(self.active()[rule]["breaches"], 1)
+
+    def test_f03_cyrillic_imperative(self):
+        self.write("CLAUDE.md", "# Project\n\n- Не дирај wiki/families/\n- Не знам зашто овај фолдер постоји.\n")
+        family = self.write("wiki/families/a.md", "# a\n")
+        out = self.start()
+        self.assertIn("Now enforced", out)
+        [rec] = [r for r in store.load_records(self.root, status="active") if r["id"].startswith(store.WRITTEN_PREFIX)]
+        self.assertEqual(rec["what"].rstrip("."), "Не дирај wiki/families/")
+        edit = {"file_path": family, "old_string": "a", "new_string": "b"}
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Edit", edit)["additionalContext"])
+        self.assertIn("broke the rule", self.bash_after("rm wiki/families/a.md"))
+        self.assertEqual(self.decision_before("Edit", edit), "deny")
+        self.assertNotEqual(self.decision_before("Read", {"file_path": family}), "deny")
+        for line in ("Ne diraj wiki/families", "Fass wiki/families nicht an", "No toques wiki/families",
+                     "Ne touche pas à wiki/families"):
+            with self.subTest(line=line):
+                self.write("CLAUDE.md", "# Project\n\n- %s\n" % line)
+                self.assertIn("Now enforced", self.start())
+                self.assertEqual([r["what"].rstrip(".") for r in store.load_records(self.root, status="active")
+                                  if r["id"].startswith(store.WRITTEN_PREFIX)], [line])
+
+    def test_f04_a_line_about_code_never_blocks_read(self):
+        self.write("CLAUDE.md", "# Project\n\n%s\n" % CODE_LINE)
+        page = self.write("wiki/x.md", "# x\n")
+        self.assertIn("Imported as a reminder", self.start())
+        for _ in range(3):
+            self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Read", {"file_path": page}), {})
+            self.assertNotEqual(self.decision_before("Read", {"file_path": page}), "deny")
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual((rec["enforce"], rec["breaches"]), ("remind", 0))
+        self.assertIn("Never read `wiki/` with `fs` in a loader.", self.prompt("Add a loader for the wiki pages"))
+
+    def test_f05_backticked_command_with_a_target(self):
+        rule = "Never run `git push` to main"
+        self.assertIn("`git push main`", self.remember("rule", rule))
+        self.assertEqual(self.bash_after("git push origin redesign/v2"), "")
+        self.assertIn("Breach 1 of 2", self.bash_after("git push -u origin main"))
+        self.assertIn("blocks", self.bash_after("git push origin HEAD:main"))
+        self.assertEqual(self.decision_before("Bash", {"command": "git push origin main"}), "deny")
+        self.assertNotEqual(self.decision_before("Bash", {"command": "git push origin feature"}), "deny")
+
+    def test_f06_a_conditioned_rule_is_reminded_not_enforced(self):
+        rule = "Never push to main without asking me"
+        self.assertIn("not enforced automatically", self.remember("rule", rule))
+        for _ in range(3):
+            self.assertEqual(self.bash_after("git push origin main"), "")
+            self.assertNotEqual(self.decision_before("Bash", {"command": "git push origin main"}), "deny")
+        self.assertEqual(self.active()[rule]["breaches"], 0)
+        self.assertIn(rule, self.wide_block(self.start()))
+        self.assertIn(self.active()[rule]["id"], self.prompt("push the release commit to main"))
+
+    def test_f07_refspecs(self):
+        rule = "Never force-push to main"
+        self.remember("rule", rule)
+        self.assertEqual(self.bash_after("git push --force origin feature"), "")
+        self.assertEqual(self.bash_after("git push origin main"), "")
+        self.assertIn("Breach 1 of 2", self.bash_after("git push origin +HEAD:main"))
+        self.assertIn("blocks", self.bash_after("git push --force-with-lease origin refs/heads/main"))
+        for command in ("git push -f origin main:main", "git push origin +main"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision_before("Bash", {"command": command}), "deny")
+        self.assertNotEqual(self.decision_before("Bash", {"command": "git push --force origin main:backup"}), "deny")
+
+    def test_f08_eval_backticks_continuation_variable(self):
+        rule = "Never run `git stash`"
+        self.remember("rule", rule)
+        self.assertIn("Breach 1 of 2", self.bash_after("eval 'git stash'"))
+        self.assertIn("blocks", self.bash_after("g=git; $g stash"))
+        for command in ("echo `git stash`", "git \\\nstash", 'cmd="git stash"; $cmd', "$(git stash)"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision_before("Bash", {"command": command}), "deny")
+        for command in ("echo 'git stash'", "git commit -m 'git stash'", "git status"):
+            with self.subTest(command=command):
+                self.assertNotEqual(self.decision_before("Bash", {"command": command}), "deny")
+
+    def test_f09_shell_writers(self):
+        self.write("wiki/families/x.md", "x\n")
+        self.write("lib/a.ts", "x\n")
+        rule = "Never edit files in wiki/families/ by hand"
+        self.assertIn("wiki/families/**", self.remember("rule", rule))
+        self.assertIn("Breach 1 of 2", self.bash_after("git checkout -- wiki/families/x.md"))
+        self.assertIn("blocks", self.bash_after("prettier --write wiki/families/x.md"))
+        for command in ("git restore wiki/families/x.md", "find wiki/families -name '*.md' | xargs rm",
+                        "find wiki/families -name '*.bak' -delete", "cd wiki/families && sed -i '' s/a/b/ x.md"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision_before("Bash", {"command": command}), "deny")
+        for command in ("git diff wiki/families/x.md", "prettier --check wiki/families/x.md",
+                        "prettier --write lib/a.ts", "git checkout main"):
+            with self.subTest(command=command):
+                self.assertNotEqual(self.decision_before("Bash", {"command": command}), "deny")
+
+    def test_f10_the_scrubber_keeps_the_record(self):
+        self.remember("decision", "From now on the host comes from NEXT_PUBLIC_SITE=villagesite2026production",
+                      why="one place for the host")
+        self.remember("fact", "The code lives at GITHUB_REPO=example-org/village-site-2026")
+        kept = "From now on the host comes from NEXT_PUBLIC_SITE=[removed]"
+        self.assertEqual(set(self.active()), {kept, "The code lives at GITHUB_REPO=example-org/village-site-2026"})
+        block = self.wide_block(self.start())
+        self.assertIn(kept, block)
+        self.assertIn("example-org/village-site-2026", block)
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn("villagesite2026production", read(os.path.join(folder, name)))
+
+    def test_f11_a_table_row_does_not_repeat_a_paragraph(self):
+        self.write("CLAUDE.md", "# Atlas\n\n| Part | How |\n| --- | --- |\n"
+                                "| Family tree | Canvas 2D engine (`components/tree/engine.ts`), one layout pass |\n\n"
+                                "`lib/data/houses.ts` loads every house with its people (slugs from `lib/parser`), the "
+                                "canvas engine in `components/tree/engine.ts` draws it in one layout pass, and "
+                                "`lib/tree/layout.ts` positions the nodes.\n")
+        out = self.start()
+        self.assertNotIn("repeats", out)
+        self.assertNotIn("contradicts", out)
+        self.assertNotIn("repeats", self.hook("tidy.py"))
+
+    def test_f12_session_start_prints_at_most_three_tidy_lines(self):
+        from tests.test_tidy import _long_line
+        self.write("CLAUDE.md", "# x\n\n- Never commit directly to main.\n- Keep functions short.\n"
+                                "- Write tests first.\n- Use pnpm for installs.\n"
+                                + "".join(_long_line(n) + "\n" for n in range(28))
+                                + "- Never commit directly to main.\n- Keep functions short.\n"
+                                  "- Write tests first.\n- Use pnpm for installs.\n")
+        out = self.start()
+        tidy_lines = [l for l in out.splitlines() if l.startswith("- Tidy:")]
+        self.assertEqual(len([l for l in tidy_lines if "repeats line" in l]), 3, out)
+        self.assertEqual(tidy_lines[3], "- Tidy: 1 more; run /never-say-it-twice:tidy for all of them.")
+        self.assertEqual(tidy_lines[4], "- Tidy: CLAUDE.md has 28 lines over 200 characters; run "
+                                        "/never-say-it-twice:tidy to see them.")
+        self.assertEqual(len(tidy_lines), 5)
+        self.assertNotIn("Propose", out)
+        self.assertIn(self.QUIET, out)
+        self.assertEqual(self.hook("tidy.py").count("repeats line"), 4)  # the full list stays in tidy
+        self.assertNotIn("- Tidy:", self.start())  # nothing changed since
+
+    def test_f13_check_links_and_check_colon_links_are_learned(self):
+        self.hook("post_tool_use.py", {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                                       "tool_input": {"command": "pnpm run check-links"},
+                                       "error": "ERR_PNPM_NO_SCRIPT  Missing script: check-links", "is_interrupt": False})
+        self.hook("post_tool_use.py", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                       "tool_input": {"command": "pnpm check:links"},
+                                       "tool_response": {"stdout": "0 broken links", "stderr": ""}})
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual((rec["kind"], rec["what"]), ("failure", "Use `pnpm check:links`, not `pnpm run check-links`"))
+        self.assertIn("Missing script: check-links", rec["why"])
+        self.assertIn(rec["id"], read(os.path.join(store.memory_dir(self.root), "index.md")))
+
+    def test_f14_env_example_is_readable_on_a_capture_turn(self):
+        env = self.write(".env", "DB_PASSWORD=madeuppassword123\n")
+        example = self.write(".env.example", "DB_PASSWORD=changeme\n")
+        self.assertIsNone(self.decision_before("Read", {"file_path": env}))  # no capture turn yet
+        self.prompt("Remember that the database settings are in .env, with a template in .env.example")
+        self.assertEqual(self.decision_before("Read", {"file_path": env}), "deny")
+        self.assertNotEqual(self.decision_before("Read", {"file_path": example}), "deny")
+
+    def test_f15_the_five_decision_shapes(self):
+        said = ["We use pnpm here.", "Keep the v1 adapter until branch feat/x is merged",
+                "I'd rather you never auto-romanize UI text",
+                "Let's go with Lenis for smooth scroll, GSAP alone janks on Safari",
+                "Milan decided we keep the canvas engine; Petar and I agreed the thumbnails stay SVG",
+                "We used to use yarn.", "Should we use pnpm?", "Petar wonders whether we keep the engine"]
+        entries = [user(text, ts="2026-12-07T10:00:%02d.000Z" % n) for n, text in enumerate(said)]
+        out = self.hook("stop.py", {"hook_event_name": "Stop", "transcript_path": self.transcript(entries),
+                                    "stop_hook_active": False})
+        self.assertIn("remembered", out)
+        records = store.load_records(self.root, status="active")
+        self.assertEqual(sorted((r["kind"], r["what"], r["why"], r["until"]) for r in records), sorted([
+            ("decision", "We use pnpm here", "", "never"),
+            ("decision", "Keep the v1 adapter", "", "branch feat/x is merged"),
+            ("rule", "Never auto-romanize UI text", "", "never"),
+            ("decision", "Go with Lenis for smooth scroll", "GSAP alone janks on Safari", "never"),
+            ("decision", "We keep the canvas engine", "", "never"),
+            ("decision", "The thumbnails stay SVG", "", "never"),
+        ]))
+        by = {r["what"]: r["source"]["by"] for r in records}
+        self.assertEqual((by["We keep the canvas engine"], by["The thumbnails stay SVG"]), ("Milan", "Petar"))
+
+    def test_f16_never_rules_always_printed_and_patterns_narrowed(self):
+        out = self.remember("decision", "Never force-push to main in this repo", why="others build on main",
+                            applies={"tools": ["Bash:git push --force*", "Bash:git push -f*"]})
+        self.assertIn("narrowed to what you said", out)
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["kind"], "decision")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git push --force* main", "Bash:git push -f* main"])
+        self.add("Run psql only against the replica", kind="rule", tools=["Bash:psql*"])
+        block = self.wide_block(self.start())
+        self.assertIn(rec["id"], block)
+        self.assertIn("  enforced on: Bash `git push --force* main`", block)
+        self.assertIn("1 more record applies only to certain folders, tasks or commands", block)
+        self.assertIn("Breach 1 of 2", self.bash_after("git push -f origin main"))
+        self.assertEqual(self.bash_after("git push -f origin feature"), "")
+        self.assertIn("use kind rule", read(os.path.join(PLUGIN, "commands", "remember.md")))
+
+    def test_f17_env_dev_is_scanned(self):
+        self.write(".env.dev", "A=1\nKEY=madeupvalue1234567890x\n")
+        self.write(".env.example", "KEY=changeme\n")
+        self.remember("fact", "The dev key is madeupvalue1234567890x and the template says changeme")
+        [rec] = store.load_records(self.root, status="active")
+        self.assertNotIn("madeupvalue1234567890x", rec["what"])
+        self.assertIn("changeme", rec["what"])
+        for folder, _, names in os.walk(store.memory_dir(self.root)):
+            for name in names:
+                self.assertNotIn("madeupvalue1234567890x", read(os.path.join(folder, name)))
+
+    def test_f18_until_forms(self):
+        cases = (("31.12.2099", "after 2099-12-31"), ("do 31.12.2099", "after 2099-12-31"),
+                 ("до 31.12.2099", "after 2099-12-31"), ("bis 31.12.2099", "after 2099-12-31"),
+                 ("hasta el 31/12/2099", "after 2099-12-31"), ("jusqu'au 31/12/2099", "after 2099-12-31"),
+                 ("31/12/99", "after 2099-12-31"), ("when the admin ships", "when the admin ships"))
+        saved_id = lambda out: out.split("saved ", 1)[1].split(" ", 1)[0]
+        for until, want in cases:
+            with self.subTest(until=until):
+                shutil.rmtree(os.path.join(self.root, ".claude"), ignore_errors=True)
+                out = self.remember("decision", "Keep the v1 admin export", why="editors use it", until=until)
+                self.assertEqual(store.get_record(self.root, saved_id(out))["until"], want)
+        self.assertIn("until: when the admin ships: not checkable; the record will be listed at session start with "
+                      "that condition until you retire it", out)
+        shutil.rmtree(os.path.join(self.root, ".claude"))
+        free = saved_id(self.remember("decision", "Keep the v1 admin export", why="editors use it",
+                                      until="when the admin ships"))
+        dated = saved_id(self.remember("rule", "Always run the visual diff before a release", why="layout drifts",
+                                       until="do 31.12.2099"))
+        past = saved_id(self.remember("fact", "The staging server answers on port 8443", why="the proxy needs it",
+                                      until="31.12.2020"))
+        start = self.start()
+        self.assertIn("Retired %s" % past, start)
+        block = self.wide_block(start)
+        self.assertIn("  until: when the admin ships", block.split(free, 1)[1])
+        self.assertIn("  until: after 2099-12-31", block.split(dated, 1)[1])
+        self.assertNotIn(past, block)
+        self.assertEqual(store.get_record(self.root, free)["status"], "active")
+        self.assertEqual(self.start().count("until: when the admin ships"), 1)  # never retired, never stale
+
+    def test_f19_cyrillic_exit_code(self):
+        import failures
+        self.hook("post_tool_use.py", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                       "tool_input": {"command": "./x.sh; echo код: $?"},
+                                       "tool_response": {"stdout": "Грешка\nкод: 1", "stderr": ""}})
+        [item] = failures.load_pending(self.root)
+        self.assertEqual(item["command"], "./x.sh")
+        other = os.path.realpath(tempfile.mkdtemp(prefix="nsit-hooks-"))
+        self.addCleanup(shutil.rmtree, other)
+        proc = run_hook("post_tool_use.py", {"session_id": SESSION, "cwd": other, "hook_event_name": "PostToolUse",
+                                             "tool_name": "Bash", "tool_input": {"command": "./x.sh; echo kod: $?"},
+                                             "tool_response": {"stdout": "ok\nkod: 0", "stderr": ""}}, other)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(failures.load_pending(other), [])
+
+    def test_f20_one_pnpm_rule_no_contradictions(self):
+        self.write("CLAUDE.md", CHOICE_CLAUDE_MD)
+        rule = "Never run `pnpm db:push` here."
+        self.remember("rule", rule)
+        out = self.start()
+        self.assertIn(rule, self.wide_block(out))
+        self.assertNotIn("contradicts", out)
+        self.assertNotIn("already in CLAUDE.md", out)
+        report = self.hook("tidy.py")
+        self.assertNotIn("contradicts", report)
+        self.assertNotIn("already says this", report)
+
+    def test_f21_two_pnpm_rules_both_active(self):
+        self.write("CLAUDE.md", CHOICE_CLAUDE_MD)
+        never, always = "Never run `pnpm db:push` here.", "Always run `pnpm check:links` before pushing."
+        self.remember("rule", never)
+        self.assertNotIn("replaces", self.remember("rule", always))
+        self.assertEqual(set(self.active()), {never, always})
+        index = read(os.path.join(store.memory_dir(self.root), "index.md"))
+        block = self.wide_block(self.start())
+        for what in (never, always):
+            self.assertIn(self.active()[what]["id"], index)
+            self.assertIn(what, block)
+
+    def test_f22_a_rule_is_not_hidden_behind_a_long_paragraph(self):
+        self.write("CLAUDE.md", CHOICE_CLAUDE_MD)
+        always = "Always run `pnpm check:links` before pushing."
+        self.remember("rule", always)
+        out = self.start()
+        self.assertIn(always, self.wide_block(out))
+        self.assertNotIn("already in CLAUDE.md", out)
+        self.assertNotIn("repeats", self.hook("tidy.py"))
