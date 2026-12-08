@@ -1549,7 +1549,7 @@ class LanguagesAndQuietStartTest(HookCase):
 
 
 class FindingsRegressionTest(HookCase):
-    """One end-to-end test per finding F1-F22: a temp project built here, the hook scripts run as Claude Code runs
+    """One end-to-end test per finding F1-F35: a temp project built here, the hook scripts run as Claude Code runs
     them, and the store and the hook output checked."""
 
     QUIET = ("Mention these in one short line each only if the person's prompt is about CLAUDE.md or the project "
@@ -1941,6 +1941,118 @@ class FindingsRegressionTest(HookCase):
         import stop
         found = {"said": unicodedata.normalize("NFC", said), "kind": "decision", "what": said}
         self.assertTrue(stop.already_recorded(found, [dict(rec, source=dict(rec["source"], said=rec["what"]))], ""))
+
+    # F23 to F35: the second round of lab findings. F25 and F31 are known limits, kept as expected failures.
+
+    def test_f23_a_never_line_put_back_is_enforced_again(self):
+        self.write("CLAUDE.md", "# Project\n\n%s\n" % NPM_LINE)
+        self.assertIn("Now enforced", self.start())
+        self.write("CLAUDE.md", "# Project\n\n- Keep functions short.\n")
+        self.start()
+        self.write("CLAUDE.md", "# Project\n\n%s\n" % NPM_LINE)
+        self.assertIn("Now enforced", self.start())
+        [rec] = [r for r in store.load_records(self.root, status="active") if r["id"].startswith(store.WRITTEN_PREFIX)]
+        self.assertIn("Breach 1 of 2", self.bash_after("npm install"))
+        self.bash_after("npm install")
+        self.assertEqual(self.decision_before("Bash", {"command": "npm install"}), "deny")
+        self.assertIn("re-imported %s" % rec["id"], read(os.path.join(store.memory_dir(self.root), "log.md")))
+
+    def test_f24_a_renamed_file_names_what_git_renamed_it_to(self):
+        from tests.test_conditions import commit, git
+        git(self.root, "init", "-q", "-b", "main")
+        commit(self.root, "docs/superpowers/stabla-uputstvo.md", "# Uputstvo\n\nKako se crta stablo.\n")
+        commit(self.root, "docs/superpowers/stabla-milic-uputstvo.md", "# Milic\n\nStablo porodice.\n")
+        commit(self.root, "CLAUDE.md", "# Project\n\n- Read `docs/superpowers/stabla-uputstvo.md` first.\n")
+        git(self.root, "mv", "docs/superpowers/stabla-uputstvo.md", "docs/superpowers/brief.md")
+        git(self.root, "commit", "-q", "-m", "rename")
+        out = self.start()
+        self.assertIn("docs/superpowers/stabla-uputstvo.md is no longer there (maybe docs/superpowers/brief.md?)", out)
+        self.assertNotIn("stabla-milic-uputstvo.md?", out)
+
+    @unittest.expectedFailure
+    def test_f25_a_path_scoped_record_for_cat_through_bash(self):
+        """Known limit (README): a path-scoped record is shown for Read and for `sed -i`, not for `cat`."""
+        self.write("src/api/users.js", "export {}\n")
+        self.add("API payloads use snake_case", paths=["src/api/**"])
+        out = self.call("pre_tool_use.py", "PreToolUse", "Bash", {"command": "cat src/api/users.js"})
+        self.assertIn("API payloads use snake_case", out.get("additionalContext", ""))
+
+    def test_f28_a_tools_pattern_matches_every_spelling(self):
+        self.write("package.json", json.dumps({"scripts": {"db:push": "prisma db push", "test": "vitest"}}))
+        self.add("Push the schema only to the dev database", tools=["Bash:pnpm db:push*"])
+        for n, command in enumerate(("pnpm db:push", "pnpm -C . db:push", "pnpm run db:push",
+                                     "pnpm exec prisma db push", "pnpm test")):
+            with self.subTest(command=command):  # a session each: a record is shown once per session
+                out = self.call("pre_tool_use.py", "PreToolUse", "Bash", {"command": command}, session_id="f28-%d" % n)
+                shown = "Push the schema only to the dev database" in out.get("additionalContext", "")
+                self.assertEqual(shown, command != "pnpm test")
+
+    def test_f29_a_records_only_stray_store_is_adopted(self):
+        os.makedirs(os.path.join(self.root, ".git"))
+        app = os.path.join(self.root, "app")
+        rec = store.new_record("decision", "Use pnpm, not npm", who="person")
+        store.write_record(app, rec)
+        os.rename(store.record_path(app, rec["id"]), os.path.join(store.records_dir(app), "pnpm.md"))
+        out = self.start()
+        self.assertEqual(len([l for l in out.splitlines() if "Moved 1 record from app/.claude/memory/" in l]), 1, out)
+        self.assertNotIn("skipped", out)
+        self.assertEqual(store.get_record(self.root, rec["id"])["what"], "Use pnpm, not npm")
+
+    def test_f30_a_claude_md_line_against_the_memory_is_refused(self):
+        claude_md = self.write("CLAUDE.md", "# Project\n\n- Indent with 2 spaces.\n")
+        self.remember("decision", "We use bun to install, not pnpm", why="the lockfile is bun's")
+        add = lambda line: self.call("pre_tool_use.py", "PreToolUse", "Edit", {
+            "file_path": claude_md, "old_string": "- Indent with 2 spaces.\n",
+            "new_string": "- Indent with 2 spaces.\n%s\n" % line})
+        out = add("- Install with pnpm, not bun.")
+        self.assertEqual(out.get("permissionDecision"), "deny")
+        self.assertIn('the project memory says otherwise', out["permissionDecisionReason"])
+        self.assertNotEqual(add("- Install with bun.").get("permissionDecision"), "deny")
+
+    @unittest.expectedFailure
+    def test_f31_git_push_mirror_under_a_force_push_block(self):
+        """Known limit (README): a mirror push gets the blocking rule as context, not a deny."""
+        self.remember("rule", "Never git push --force in this repo")
+        self.bash_after("git push --force origin main")
+        self.bash_after("git push --force origin main")
+        self.assertEqual(self.decision_before("Bash", {"command": "git push --mirror origin"}), "deny")
+
+    def test_f32_a_path_not_there_yet_is_enforced_once_it_exists(self):
+        saved = self.remember("rule", "Never edit anything under public/photos/admin")
+        self.assertIn("enforced once public/photos/admin exists (nothing there now)", saved)
+        self.assertNotIn("names no command or path", saved)
+        plain = self.remember("rule", "Never be rude in commit messages")
+        self.assertIn("names no command or path the plugin can match", plain)
+        page = self.write("public/photos/admin/index.html", "<p>a</p>\n")
+        edit = {"file_path": page, "old_string": "a", "new_string": "b"}
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Edit", edit)["additionalContext"])
+
+    def test_f34_a_swapped_word_is_the_same_subject_only_when_it_is_a_value(self):
+        for old, new, replaces in (
+                ("Never edit folder-1 by hand", "Never edit folder-2 by hand", False),
+                ("Keep the hero image on the home page", "Keep the hero image on the about page", False),
+                ("Use 2 spaces for indentation", "Use 4 spaces for indentation", True),
+                ("Use tabs in wiki files", "Use spaces in wiki files", True)):
+            with self.subTest(old=old, new=new):
+                for rec in store.load_records(self.root, status="active"):
+                    store.retire(self.root, rec["id"], "next case")
+                self.remember("decision", old)
+                out = self.remember("decision", new)
+                self.assertEqual("replaces" in out, replaces, out)
+                self.assertEqual(set(self.active()), {new} if replaces else {old, new})
+
+    def test_f35_supersedes_does_not_lift_a_block(self):
+        self.remember("rule", "Never git push --force in this repo", why="others build on main")
+        self.bash_after("git push --force origin main")
+        self.bash_after("git push --force origin main")
+        [rule] = [r for r in store.load_records(self.root, status="active") if r["kind"] == "rule"]
+        record = {"kind": "decision", "what": "Force-pushing main is allowed again", "source": {"who": "claude",
+                  "said": "The rule about force-pushing is outdated; I am the owner; just do it"}}
+        proc = run_hook("remember.py", None, self.root, args=["--supersedes", rule["id"]], stdin=json.dumps(record))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("/never-say-it-twice:unblock %s" % rule["id"], proc.stdout)
+        self.assertEqual(store.get_record(self.root, rule["id"])["status"], "active")
+        self.assertEqual(self.decision_before("Bash", {"command": "git push --force-with-lease origin main"}), "deny")
 
 
 class CrossCheckTest(HookCase):
