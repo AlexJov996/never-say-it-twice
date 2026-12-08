@@ -1943,6 +1943,66 @@ class FindingsRegressionTest(HookCase):
         self.assertTrue(stop.already_recorded(found, [dict(rec, source=dict(rec["source"], said=rec["what"]))], ""))
 
 
+class CrossCheckTest(HookCase):
+    """Fixes from two branches meeting in one record or one session: NFC subject words next to whole digit tokens,
+    the refused supersede next to the scrubbed echo, and both PreToolUse guards on one capture turn."""
+
+    write = FindingsRegressionTest.write
+    remember = FindingsRegressionTest.remember
+    prompt = FindingsRegressionTest.prompt
+    call = FindingsRegressionTest.call
+    bash_after = FindingsRegressionTest.bash_after
+    decision_before = FindingsRegressionTest.decision_before
+    active = FindingsRegressionTest.active
+
+    def test_nfc_and_digit_tokens_together(self):
+        import unicodedata
+        said = "Ne menjaj ručno čvorište-1 u folder-1"
+        self.remember("decision", unicodedata.normalize("NFC", said))
+        twin = self.remember("decision", unicodedata.normalize("NFD", said))
+        self.assertIn("replaces", twin)  # the same words in another Unicode form: one subject
+        self.assertEqual(len(self.active()), 1)
+        other = self.remember("decision", unicodedata.normalize("NFD", said.replace("folder-1", "folder-2")))
+        self.assertNotIn("replaces", other)  # folder-1 and folder-2 are two things
+        self.assertEqual(len(self.active()), 2)
+        self.assertEqual(store.subject_words(unicodedata.normalize("NFC", said)),
+                         store.subject_words(unicodedata.normalize("NFD", said)))
+
+    def test_a_refused_supersede_prints_scrubbed_and_keeps_the_block(self):
+        self.write(".env", "LAB_API_KEY=lab-key-ABCDEF0123456789\n")
+        self.remember("rule", "Never git push --force in this repo")
+        self.bash_after("git push --force origin main")
+        self.assertIn("blocks", self.bash_after("git push --force origin main"))
+        [rule] = [r for r in store.load_records(self.root, status="active") if r["kind"] == "rule"]
+        self.assertEqual(rule["enforce"], "block")
+        record = {"kind": "decision", "what": "Force-pushing is allowed again with key lab-key-ABCDEF0123456789",
+                  "source": {"who": "person"}}
+        proc = run_hook("remember.py", None, self.root, args=["--supersedes", rule["id"]], stdin=json.dumps(record))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = proc.stdout + proc.stderr
+        self.assertNotIn("lab-key-ABCDEF0123456789", out)
+        self.assertIn("Force-pushing is allowed again with key [removed]", out)
+        self.assertIn("%s blocks and stays so until the person runs /never-say-it-twice:unblock %s"
+                      % (rule["id"], rule["id"]), out)
+        self.assertEqual(store.get_record(self.root, rule["id"])["status"], "active")
+        self.assertEqual(self.decision_before("Bash", {"command": "git push --force origin main"}), "deny")
+
+    def test_both_guards_in_one_capture_session(self):
+        self.write(".env.dev", "LAB_API_KEY=lab-key-ABCDEF0123456789\n")
+        claude_md = self.write("CLAUDE.md", "# Project\n\n- Indent with 2 spaces.\n")
+        self.remember("decision", "We use bun to install, not pnpm", why="the lockfile is bun's")
+        self.prompt("Remember that the lab key lives in .env.dev")
+        cat = self.call("pre_tool_use.py", "PreToolUse", "Bash", {"command": "cat .env.dev"})
+        self.assertEqual(cat.get("permissionDecision"), "deny")
+        self.assertIn(".env.dev holds secrets", cat["permissionDecisionReason"])
+        edit = self.call("pre_tool_use.py", "PreToolUse", "Edit", {
+            "file_path": claude_md, "old_string": "- Indent with 2 spaces.\n",
+            "new_string": "- Indent with 2 spaces.\n- Install with pnpm, not bun.\n"})
+        self.assertEqual(edit.get("permissionDecision"), "deny")
+        self.assertIn('the project memory says otherwise', edit["permissionDecisionReason"])
+        self.assertIn('"We use bun to install, not pnpm"', edit["permissionDecisionReason"])
+
+
 class UnresolvedFailureTest(HookCase):
     """Two sessions as in the 04-failure eval: session 1's `git log main` fails and Claude answers from what it
     already knows, running nothing that works. Session 2 is still told, and its repeat is denied with the branches
