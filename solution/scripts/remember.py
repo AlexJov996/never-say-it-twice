@@ -95,7 +95,7 @@ def main(argv):
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
         print(store.replaced_line(rec))
-    for line in (note, enforce.enforced_on(rec)):
+    for line in (note, enforce.enforced_on(rec, root)):
         if line:
             print("  " + line)
     return 0

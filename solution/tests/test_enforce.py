@@ -3,7 +3,10 @@ block, and PreToolUse then denies the call with the rule's what, why and the per
 import json
 import os
 import sys
+import shutil
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
@@ -359,6 +362,57 @@ class ImpliedCommandTest(unittest.TestCase):
     def test_only_when_applies_is_empty(self):
         self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run git stash", paths=["x/**"])),
                          [])
+
+
+class ImpliedPathTest(unittest.TestCase):
+    """A never-rule about files saved without applies.paths counts breaches on the path its what names, when that
+    path is in the project."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-paths-"))
+        for folder in ("public/photos", "wiki/families", "src/generated", ".git"):
+            os.makedirs(os.path.join(self.root, folder))
+        with open(os.path.join(self.root, ".env"), "w") as f:
+            f.write("X=1\n")
+        env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_the_path_a_never_rule_names(self):
+        cases = (
+            ("Never edit anything under public/photos by hand", ["public/photos/**"]),
+            ("Don't touch wiki/families", ["wiki/families/**"]),
+            ("Never change files in src/generated", ["src/generated/**"]),
+            ("Never write to .env", [".env"]),
+            ("Never edit anything under nowhere/here", []),  # not in the project: nothing
+            ("Never edit anything under public", ["public/**"]),
+            ("Never run git stash in src", []),  # a rule that names a command is about the command
+            ("Use public/photos for images", []),  # no never-rule
+            ("Never edit `src/generated/` by hand", ["src/generated/**"]),  # a path in backticks is no command
+        )
+        for what, globs in cases:
+            with self.subTest(what=what):
+                self.assertEqual(enforce.implied_paths(store.new_record("rule", what)), globs)
+
+    def test_an_edit_there_is_a_breach_and_a_read_is_not(self):
+        rec = store.new_record("rule", "Never edit anything under public/photos by hand")
+        photo = os.path.join(self.root, "public", "photos", "a.webp")
+        rel = scopes.paths_in_tool_input("Edit", {"file_path": photo}, self.root)
+        self.assertEqual(rel, ["public/photos/a.webp"])
+        self.assertTrue(enforce.action_matches(rec, "Edit", {"file_path": photo}, rel))
+        self.assertTrue(enforce.action_matches(rec, "Write", {"file_path": photo}, rel))
+        self.assertFalse(enforce.action_matches(rec, "Read", {"file_path": photo}, rel))
+        other = os.path.join(self.root, "wiki", "families", "a.md")
+        self.assertFalse(enforce.action_matches(rec, "Edit", {"file_path": other}, ["wiki/families/a.md"]))
+        reading = store.new_record("rule", "Never read files in wiki/families")
+        self.assertTrue(enforce.action_matches(reading, "Read", {"file_path": other}, ["wiki/families/a.md"]))
+
+    def test_enforced_on_names_the_path(self):
+        rec = store.new_record("rule", "Never edit anything under public/photos by hand")
+        self.assertEqual(enforce.enforced_on(rec), "breaches are counted on: public/photos/** (from its what)")
 
 
 class MatcherTest(unittest.TestCase):

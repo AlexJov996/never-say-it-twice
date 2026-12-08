@@ -11,9 +11,11 @@ quote-aware, with options between the program and its subcommand passed over, so
 "git stash"), paths by glob (scopes.glob_match). A rule scoped only to paths is about changing those files, so
 only Write, Edit, MultiEdit and NotebookEdit can break it (and Read, when the rule's what says "read").
 A never-rule with neither applies.tools nor applies.paths (as the Stop hook and /remember save most of them) is
-matched on the command its what names (implied_commands): "Never run git stash in this repo" is Bash `git stash`.
-It is not made scoped for that, so it is still shown at every session start.
+matched on the command its what names (implied_commands): "Never run git stash in this repo" is Bash `git stash`;
+else on the path it names, when that path is in the project (implied_paths): "Don't touch wiki/families" is an edit
+under wiki/families/. It is not made scoped for that, so it is still shown at every session start.
 """
+import os
 import re
 import shutil
 
@@ -68,10 +70,12 @@ _SCRIPT = re.compile(r"^(?:\.{0,2}/\S+|\S+\.(?:sh|bash|py|js|mjs|ts|rb|pl|php))$
 
 def _command_in(phrase, run_verb):
     """The command a phrase names ("git stash" from "git stash in this repo"), or None."""
-    quoted = re.findall(r"`([^`]+)`", phrase)
+    quoted = re.match(r"`([^`]+)`", phrase)  # where the command goes: "Never edit `dist/`" names no command
     if quoted:
-        command = quoted[0].strip()
+        command = quoted.group(1).strip()
         return command if simple_command(command) else None
+    if "`" in phrase:
+        return None
     words = phrase.split()
     while words and _FILLER_END.search(" " + " ".join(words)):
         words = _FILLER_END.sub("", " " + " ".join(words)).split()
@@ -113,6 +117,23 @@ def simple_command(command):
     return bool(commands) and len(commands) == 1
 
 
+def _forbidden_part(rec):
+    """(the negation match, the words it forbids up to the clause's end) of a never-rule saved with applies
+    empty, else None."""
+    a = rec["applies"]
+    if a["tools"] or a["paths"] or not is_never_rule(rec):
+        return None
+    body = tidy.body_of(rec["what"])
+    negation = tidy._NEGATIVE_START.match(body)
+    if not negation:
+        return None
+    rest = body[negation.end():].strip()
+    end = _clause_end(rest)
+    if end:
+        rest = rest[:end.start()]
+    return negation, rest
+
+
 def implied_commands(rec):
     """The commands a never-rule saved without applies names in its what, as patterns for scopes._command_match:
     ["git stash"] from "Never run git stash in this repo", ["git stash", "git reset --hard"] from "Never run
@@ -120,17 +141,10 @@ def implied_commands(rec):
     a phrase that names no program it can be sure of gives nothing: under-matching is safe, over-blocking is not.
     The words left after the command stay in the pattern, so "Never git push --force to main" (the preposition
     dropped: "git push --force main") never matches a force-push to another branch."""
-    a = rec["applies"]
-    if a["tools"] or a["paths"] or not is_never_rule(rec):
+    forbidden = _forbidden_part(rec)
+    if not forbidden:
         return []
-    body = tidy.body_of(rec["what"])
-    negation = tidy._NEGATIVE_START.match(body)
-    if not negation:
-        return []
-    rest = body[negation.end():].strip()
-    end = _clause_end(rest)
-    if end:
-        rest = rest[:end.start()]
+    negation, rest = forbidden
     # A French negation holds its verb: "N'exécute jamais ...".
     negation_runs = any(re.fullmatch(_RUN_VERB, w, re.I) for w in re.split(r"[\s']+", negation.group(0)))
     found = []
@@ -148,6 +162,79 @@ def implied_commands(rec):
     return found
 
 
+# Files a rule names by name alone, with no dot or slash to show it is one.
+KNOWN_FILENAMES = frozenset("""
+    Makefile makefile GNUmakefile Dockerfile Containerfile Procfile Gemfile Rakefile Jenkinsfile Vagrantfile Brewfile
+    Pipfile Justfile justfile LICENSE LICENCE COPYING CODEOWNERS
+""".split())
+# The words after which a word is where a rule points: "under public", "in wiki", "to .env".
+_PLACE_WORDS = frozenset(("under", "in", "inside", "within", "into", "to"))
+_FILENAME = re.compile(r"^\.?[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]+$|^\.[\w-]+$")
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def implied_paths(rec, root=None):
+    """The globs a never-rule saved without applies points at in its what, as applies.paths would hold them:
+    "public/photos/**" from "Never edit anything under public/photos by hand", ".env" from "Never write to .env".
+    A word is a path when it holds a "/", looks like a file name (".env", "schema.prisma", "Makefile") or comes
+    after under, in, inside, within, into or to; and it is one only when it is in the project (root, by default
+    store.project_root()): a folder gives "<folder>/**", a file itself. So a sentence about a path elsewhere, or
+    about no path at all ("Never run tests in parallel"), never matches a call. A rule that names a command is
+    about that command (implied_commands), not about the places it mentions."""
+    forbidden = _forbidden_part(rec)
+    if not forbidden or implied_commands(rec):
+        return []
+    root = os.path.realpath(root or store.project_root())
+    words = forbidden[1].split()
+    found = []
+    for i, raw in enumerate(words):
+        word = re.sub(r"^\./", "", raw.strip("`'\"“”‘’()[]{}<>,;:!?").rstrip(".")).rstrip("/")
+        after_place = i > 0 and words[i - 1].lower() in _PLACE_WORDS
+        if not word or not ("/" in raw or _FILENAME.match(word) or word in KNOWN_FILENAMES or after_place):
+            continue
+        glob = _project_glob(root, word)
+        if glob and glob not in found:
+            found.append(glob)
+    return found
+
+
+def _project_glob(root, word):
+    """word as a glob in the project at root: "<folder>/**" for a folder, the path for a file, the word itself for
+    a glob whose fixed folder is in the project; None for anything outside it or not there."""
+    if os.path.isabs(word) or word.startswith("~"):
+        return None
+    fixed = word
+    if _GLOB_CHARS.search(word):
+        fixed = word[:_GLOB_CHARS.search(word).start()].rsplit("/", 1)[0] if "/" in word else ""
+        if not fixed:
+            return None
+    full = os.path.realpath(os.path.join(root, fixed))
+    if full == root or not full.startswith(root + os.sep):
+        return None
+    rel = os.path.relpath(full, root).replace(os.sep, "/")
+    if _GLOB_CHARS.search(word):
+        return word if os.path.isdir(full) else None
+    if os.path.isdir(full):
+        return rel + "/**"
+    if os.path.isfile(full):
+        return rel
+    return None
+
+
+def _implied_path_match(rec, tool_name, rel_paths, root):
+    globs = implied_paths(rec, root)
+    if not globs or not _may_touch_paths(rec, tool_name):
+        return False
+    return any(scopes.glob_match(g, p) for g in globs for p in rel_paths)
+
+
+def _may_touch_paths(rec, tool_name):
+    """A rule about paths is about changing those files: only the write tools break it, and Read when its what
+    says read."""
+    reads = re.search(r"\b(?:read|open|cat|look)\b", rec["what"], re.I)
+    return tool_name in WRITE_TOOLS or (tool_name == "Read" and bool(reads))
+
+
 def _implied_match(rec, tool_name, tool_input):
     command = (tool_input or {}).get("command")
     if tool_name != "Bash" or not isinstance(command, str):
@@ -157,13 +244,14 @@ def _implied_match(rec, tool_name, tool_input):
     return any(scopes._command_match(p, command) for p in patterns)
 
 
-def action_matches(rec, tool_name, tool_input, rel_paths):
+def action_matches(rec, tool_name, tool_input, rel_paths, root=None):
+    """root is the project, for implied_paths: by default store.project_root()."""
     a = rec["applies"]
     if not (a["tools"] or a["paths"]):
-        return _implied_match(rec, tool_name, tool_input)
+        return (_implied_match(rec, tool_name, tool_input)
+                or _implied_path_match(rec, tool_name, rel_paths, root))
     if a["paths"] and not a["tools"]:
-        reads = re.search(r"\b(?:read|open|cat|look)\b", rec["what"], re.I)
-        if tool_name not in WRITE_TOOLS and not (tool_name == "Read" and reads):
+        if not _may_touch_paths(rec, tool_name):
             return False
     matched, _ = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths)
     return matched
@@ -194,7 +282,7 @@ def breaches(hook_input):
         return []  # PostToolUseFailure: it didn't go through
     root, tool_name, tool_input, rel_paths = _call(hook_input)
     broken = [r for r in store.load_records(root, status="active")
-              if is_never_rule(r) and action_matches(r, tool_name, tool_input, rel_paths)]
+              if is_never_rule(r) and action_matches(r, tool_name, tool_input, rel_paths, root)]
     action = "%s %s" % (tool_name, summary(tool_name, tool_input, root))
     return [store.record_breach(root, r["id"], hook_input.get("session_id"), action) for r in broken]
 
@@ -203,7 +291,7 @@ def blocking(hook_input):
     """Before a call: the active records with enforce block that it matches."""
     root, tool_name, tool_input, rel_paths = _call(hook_input)
     return [r for r in store.load_records(root, status="active")
-            if r["enforce"] == "block" and action_matches(r, tool_name, tool_input, rel_paths)]
+            if r["enforce"] == "block" and action_matches(r, tool_name, tool_input, rel_paths, root)]
 
 
 def deny_reason(records):
@@ -240,9 +328,9 @@ def breach_note(records):
 
 
 
-def enforced_on(rec):
+def enforced_on(rec, root=None):
     """One line for whoever saved rec: what a breach of this never-rule is counted on, or that nothing can be.
-    "" for a rule that forbids nothing."""
+    "" for a rule that forbids nothing. root is the project, for implied_paths."""
     if not is_never_rule(rec):
         return ""
     a = rec["applies"]
@@ -251,5 +339,8 @@ def enforced_on(rec):
     implied = implied_commands(rec)
     if implied:
         return "breaches are counted on: %s (from its what)" % ", ".join("Bash `%s`" % c for c in implied)
+    paths = implied_paths(rec, root)
+    if paths:
+        return "breaches are counted on: %s (from its what)" % ", ".join(paths)
     return ("note: this never-rule names no command or path the plugin can match, so a breach can't be counted and it "
             "will never block. To have it enforced, put the command in backticks in what (Never run `git stash`).")
