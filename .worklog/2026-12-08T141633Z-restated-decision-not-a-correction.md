@@ -1,0 +1,20 @@
+**Their words:**
+
+In solution/scripts/prompt_submit.py, CORRECTION_CUE counts "we agreed", "we said", "I said" and "I've said" as a correction, so "We agreed today: prices are stored as integer cents, never as floats." counts a breach of a rule about floats, and Claude is told to own a mistake it did not make. Tests first in solution/tests/test_hooks.py: with an active never-rule "Never store prices as floats", corrected_rule must be None for "We agreed today: prices are stored as integer cents, never as floats.", "As we agreed, prices are cents", "I said earlier that prices are cents", "We said prices are integers, remember?", "Did you store the price as a float again?" (a question); and must still find the rule for "I told you never to store prices as floats", "You stored a price as a float again!", "We agreed on no floats and you did it again", "Stop storing prices as floats". Fix: drop "we agreed", "we said", "I said" and "I've said" from CORRECTION_CUE; count them only together with a blame ("you", "again", "stop", a trailing "!", or their Serbian, German, Spanish and French forms already in _BLAME and AGAIN_CUE); a prompt ending in "?" with no "told you" / "how many times" cue counts nothing. Second part: two corrections with no call between must count one breach. In counted_correction, treat a breach logged as 'session <this session>: said by the person' since the previous prompt like a counted call (extend _CALL_BREACH or add a second pattern), and return the "already counted" note. Test: "You used npm again!" twice in a row → breaches 1, enforce remind. Update the README sentence about corrections. Run the tests, ./check, commit as "A restated decision is not a correction, and one act counts once".
+
+**What I did:**
+
+- I wrote the tests first in CorrectionTest: the restated and question prompts give None, the four blaming prompts find the rule, and "You used npm again!" twice gives breaches 1 and enforce remind. I added one case beyond your list, "We agreed the price field has cents, never floats", because _BLAME took the English word "has" as Spanish blame. 8 subtests failed before the fix.
+- In prompt_submit.py I split the cues into three:
+  - TOLD_CUE: "I told you", "how many times", and the foreign told-you forms. These count even in a question.
+  - CORRECTION_CUE: TOLD_CUE plus "stop <verb>ing".
+  - RESTATED_CUE: "I said", "I've said", "we agreed", "we said", and the foreign we-said, we-agreed and bare I-said forms. These count only with blame or "again", and never with a request ("please", "can you").
+- Other rules: a prompt ending in "?" counts only with TOLD_CUE. In _BLAME, "has" now counts only before a Spanish participle, and "stop" was added. I also added "stop" to _CUE_WORDS, so the cue itself never makes a prompt fit a rule.
+- For the second part, _CALL_BREACH became _COUNTED_BREACH, which also matches ': said by the person '. The previous prompt's own correction falls in the window only because each prompt's mark is now the size log.md had when that prompt came (before build), not after. I made the "already counted" note say "since their previous prompt" instead of "the call that broke it".
+- I changed existing tests: test_a_second_correction_makes_it_block now has an "ok, carry on" prompt between its two corrections, since two in a row now count once. The two loops that re-add the same rule now send a neutral prompt between iterations.
+- I rewrote the README sentences about corrections.
+- Results: 287 tests OK. ./check gave no FAIL and one WARN: the work-log entry from the folder-glob change is not committed (I asked them about it and they haven't answered). I committed 8fe28a8 "A restated decision is not a correction, and one act counts once". This entry is not committed.
+
+**Files changed:** solution/scripts/prompt_submit.py, solution/tests/test_hooks.py, README.md, .worklog/2026-12-08T141633Z-restated-decision-not-a-correction.md
+
+**Where it stands:** done. Two work-log entries are waiting on their answer about whether to commit work-log entries with each change.
