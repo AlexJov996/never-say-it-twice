@@ -29,6 +29,9 @@ class GlobTest(unittest.TestCase):
             ("src/api", "src/api/users.ts", True), ("src/api/", "src/api/users.ts", True),
             ("./src/api/**", "src/api/users.ts", True), ("migrations/[0-9]*.sql", "migrations/001_init.sql", True),
             (".github/workflows/*", ".github/workflows/ci.yml", True), ("src/api/**", "", False),
+            # "dir/**" is the folder too: deleting or moving it whole touches everything in it.
+            ("src/generated/**", "src/generated", True), ("src/**", "src", True),
+            ("src/generated/**", "src/generated-old", False),
         ]
         for pattern, path, want in cases:
             with self.subTest(pattern=pattern, path=path):

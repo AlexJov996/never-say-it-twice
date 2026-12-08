@@ -70,12 +70,16 @@ def _clean(path):
 
 def glob_match(pattern, path):
     """True when path (relative to the project, with /) matches pattern. A pattern with no / matches the file or
-    folder name anywhere (like .gitignore); a pattern with no wildcard also matches everything under that folder."""
+    folder name anywhere (like .gitignore); a pattern with no wildcard also matches everything under that folder.
+    A pattern ending in "/**" also matches the folder itself: "rm -rf src/generated" touches all of
+    src/generated/**."""
     pattern, path = _clean(pattern).lstrip("/").rstrip("/"), _clean(path)
     if not pattern or not path:
         return False
     regex = _glob_regex(pattern)
     if regex.match(path):
+        return True
+    if pattern.endswith("/**") and _glob_regex(pattern[:-3]).match(path.rstrip("/")):
         return True
     if "/" not in pattern and any(regex.match(part) for part in path.split("/")):
         return True

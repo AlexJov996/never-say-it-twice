@@ -452,6 +452,12 @@ class ShellWriteTest(EnforceCase):
         store.retire(self.root, rec["id"], "next case")
         return count
 
+    def test_deleting_or_moving_the_folder_whole_is_a_breach(self):
+        for command in ("rm -rf src/generated", "mv src/generated src/old", "rm -r ./src/generated/"):
+            with self.subTest(command=command):
+                self.assertEqual(self.breaches_of(command), 1)
+        self.assertEqual(self.breaches_of("ls src/generated"), 0)
+
     def test_sed_in_place_is_a_breach(self):
         self.assertEqual(self.breaches_of("sed -i 's/a/b/' src/generated/x.ts"), 1)
         self.assertEqual(self.breaches_of("sed -i '' -e 's/a/b/' src/generated/x.ts"), 1)
