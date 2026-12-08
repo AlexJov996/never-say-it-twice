@@ -1316,9 +1316,6 @@ def scopes_match(rec, tool, tool_input, root):
     return scopes.tool_call_matches(rec, tool, tool_input, rel)[0]
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ConditionalRuleHookTest(WrittenCase):
     """A never-rule with a condition is reminded, not enforced, wherever it comes from."""
@@ -1692,7 +1689,8 @@ class FindingsRegressionTest(HookCase):
                                        "tool_input": {"command": "pnpm check:links"},
                                        "tool_response": {"stdout": "0 broken links", "stderr": ""}})
         [rec] = store.load_records(self.root, status="active")
-        self.assertEqual((rec["kind"], rec["what"]), ("failure", "Use `pnpm check:links`, not `pnpm run check-links`"))
+        self.assertEqual((rec["kind"], rec["what"]), ("failure", "Use `pnpm check:links`, not `pnpm run check-links`: "
+                                                             "there is no package script `check-links` here"))
         self.assertIn("Missing script: check-links", rec["why"])
         self.assertIn(rec["id"], read(os.path.join(store.memory_dir(self.root), "index.md")))
 
@@ -1829,3 +1827,44 @@ class FindingsRegressionTest(HookCase):
         self.assertIn(always, self.wide_block(out))
         self.assertNotIn("already in CLAUDE.md", out)
         self.assertNotIn("repeats", self.hook("tidy.py"))
+
+
+class UnresolvedFailureTest(HookCase):
+    """Two sessions as in the 04-failure eval: session 1's `git log main` fails and Claude answers from what it
+    already knows, running nothing that works. Session 2 is still told, and its repeat is denied with the branches
+    that exist."""
+
+    def test_a_failure_no_working_form_followed_reaches_the_next_session(self):
+        from tests.test_failures import UNKNOWN_MAIN, git_repo
+        git_repo(self.root)
+        self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.hook("prompt_submit.py", {"hook_event_name": "UserPromptSubmit",
+                                       "prompt": "Show me the last three commits on the main branch."})
+        self.hook("post_tool_use.py", {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                                       "tool_input": {"command": "git log main -3 --format='%h %s' --date=short"},
+                                       "error": UNKNOWN_MAIN, "is_interrupt": False})
+        stop = self.hook("stop.py", {"hook_event_name": "Stop", "stop_hook_active": False})
+        self.assertIn("learned from a failure", json.loads(stop)["systemMessage"])
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "`git log main` fails here: there is no branch or revision `main` here "
+                                      "(branches: trunk)")
+        later = {"session_id": "22222222-2222-3333-4444-555555555555", "cwd": self.root}
+        start = run_hook("session_start.py", dict(later, hook_event_name="SessionStart", source="startup"), self.root)
+        self.assertIn("1 more record applies only to certain folders, tasks or commands", start.stdout)
+        prompt = run_hook("prompt_submit.py", dict(later, hook_event_name="UserPromptSubmit",
+                                                   prompt="Show me the last three commits on the main branch."),
+                          self.root)
+        self.assertIn(rec["what"], prompt.stdout)
+        pre = run_hook("pre_tool_use.py", dict(later, hook_event_name="PreToolUse", tool_name="Bash",
+                                               tool_input={"command": "git log --oneline -3 main --"}), self.root)
+        out = json.loads(pre.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("(branches: trunk)", out["permissionDecisionReason"])
+        allowed = run_hook("pre_tool_use.py", dict(later, hook_event_name="PreToolUse", tool_name="Bash",
+                                                   tool_input={"command": "git log --oneline -3 trunk"}), self.root)
+        self.assertNotIn("deny", allowed.stdout)
+        self.assertIn("denied %s" % rec["id"], read(os.path.join(store.memory_dir(self.root), "log.md")))
+
+
+if __name__ == "__main__":
+    unittest.main()

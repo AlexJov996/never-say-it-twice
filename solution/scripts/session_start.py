@@ -18,6 +18,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conditions  # noqa: E402
+import failures  # noqa: E402
 import enforce  # noqa: E402
 import hooklib  # noqa: E402
 import retire  # noqa: E402
@@ -175,6 +176,10 @@ def main(hook_input):
         store.fill_implied_tasks(root)  # records saved before never-rules had task words: once, logged
     except Exception as err:  # a nicety: never let it cost the memory printout
         sys.stderr.write("never-say-it-twice: task words skipped (%s)\n" % err.__class__.__name__)
+    try:
+        failures.settle(root)  # failures an earlier session left with no working form after them
+    except Exception as err:  # learning is a nicety: never let it cost the memory printout
+        sys.stderr.write("never-say-it-twice: failures skipped (%s)\n" % err.__class__.__name__)
     try:
         imported = written.sync(root)
     except Exception as err:  # enforcing CLAUDE.md lines is a nicety: never let it cost the memory printout

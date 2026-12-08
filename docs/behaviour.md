@@ -90,6 +90,24 @@ salida, code de sortie, and `$?=` or `?=` alone; status and statut only when the
 check-links` failing (no such script) and `pnpm check:links` working teach "Use `pnpm check:links`, not `pnpm run
 check-links`" (check-links, check:links, check_links and checkLinks are one).
 
+A failure that says something is missing is learned with what is missing, in plain words: a git branch or revision
+("unknown revision", "bad revision", "invalid reference"), a branch or file git does not know ("pathspec … did not
+match"), a package script ("Missing script", yarn's `Command "x" not found`), a command ("command not found"), a
+make target ("No rule to make target") or a Python module ("No module named"). The record then reads "Use `git log
+trunk -3`, not `git log main -3`: there is no branch or revision `main` here". When the turn ends and no working form
+followed, such a failure is kept anyway while the thing is still missing, with what does exist: "`git log main` fails
+here: there is no branch or revision `main` here (branches: trunk)", or "(scripts: check:links, test)". A working
+form found later replaces that record. Any other failure (a failing test, a build error) waits for a working form
+as before. A pattern skips options and keeps what the command is about: `git log -3 --format=%h main --` is `git log
+main`, so it covers the same mistake written with other options and never `git log -3 trunk`.
+
+A command that repeats a known failure is denied before it runs, but only when the plugin checks, right then, that
+what it needs is still missing: the branch or revision (`git rev-parse`), the file, the package script
+(`package.json`) or the make target (`Makefile`). The reason says what exists ("this would fail again, there is no
+branch or revision `main` here (branches: trunk)") and is logged as "denied" in `log.md`. Once the thing exists, the
+command runs. A command that was not found is only reminded, never denied: the hook's `PATH` can differ from the one
+Claude's shell has, so it cannot be sure. A failure that names nothing missing never stops a command.
+
 ## Keep CLAUDE.md clean
 
 **Keeps the instructions clean.** There is only ever one active record per subject: a new decision supersedes the old

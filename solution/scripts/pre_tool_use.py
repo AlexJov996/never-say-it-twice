@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import enforce  # noqa: E402
 import capture  # noqa: E402
+import failures  # noqa: E402
 import hooklib  # noqa: E402
 import scopes  # noqa: E402
 import store  # noqa: E402
@@ -216,6 +217,30 @@ def block_rules(hook_input):
     return decision("deny", enforce.deny_reason(records))
 
 
+def known_failure(hook_input):
+    """Deny a Bash command that repeats a failure the project memory knows, while what it needs is still missing
+    (failures.would_fail_again): it would fail again, and the reason says what exists instead."""
+    if hook_input.get("tool_name") != "Bash":
+        return None
+    command = (hook_input.get("tool_input") or {}).get("command")
+    plugin = hooklib.plugin_root()
+    if not isinstance(command, str) or is_remember_command(command, plugin) or is_tidy_command(command, plugin):
+        return None
+    root = store.project_root(hook_input)
+    try:
+        found = failures.would_fail_again(root, command)
+    except Exception as err:  # a nicety: never let it cost the other checks of this call
+        sys.stderr.write("never-say-it-twice: known failures skipped (%s)\n" % err.__class__.__name__)
+        return None
+    if found is None:
+        return None
+    rec, said = found
+    store.append_log(root, "denied", rec["id"], "would fail again: %s" % store._one_line(command, 120))
+    return decision("deny", "never-say-it-twice: this would fail again, %s (checked just now). It failed before in "
+                            "this project (%s): %s. Use what is there instead; if it should exist, tell the person."
+                    % (said, rec["id"], rec["what"]))
+
+
 def scoped_context(hook_input):
     """Context text for the active records scoped to the paths or command of this tool call, each at most once
     per session; None when nothing new applies."""
@@ -306,7 +331,7 @@ def refuse_secret_read(hook_input):
 
 def main(hook_input):
     result = refuse_secret_read(hook_input) or allow_remember(hook_input) or allow_tidy(hook_input) or guard_memory(hook_input) \
-        or block_rules(hook_input) or guard_claude_md(hook_input)
+        or block_rules(hook_input) or known_failure(hook_input) or guard_claude_md(hook_input)
     if result is None and memory_target(hook_input)[0] is None:
         context = scoped_context(hook_input)
         if context:

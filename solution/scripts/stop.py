@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import decisions  # noqa: E402
 import capture  # noqa: E402
+import failures  # noqa: E402
 import hooklib  # noqa: E402
 import store  # noqa: E402
 
@@ -117,13 +118,35 @@ def utc_seconds(timestamp):
     return m.group(1) + "Z" if m else store.now_utc()
 
 
+def settle_failures(hook_input):
+    """Keep this turn's not-found failures that no working form followed (failures.settle). One line, or None."""
+    try:
+        kept = failures.settle(store.project_root(hook_input), hook_input.get("session_id") or "")
+    except Exception as err:  # learning is a nicety: never let it cost the rest of the hook
+        sys.stderr.write("never-say-it-twice: failures skipped (%s)\n" % err.__class__.__name__)
+        return None
+    if not kept:
+        return None
+    return "never-say-it-twice learned from a failure: " + "; ".join(
+        "%s (%s)" % (store._one_line(r["what"], 120), r["id"]) for r in kept)
+
+
 def main(hook_input):
     if hook_input.get("stop_hook_active"):
         return
+    learned = settle_failures(hook_input)
     capture.clear(store.project_root(hook_input), hook_input.get("session_id"))
+    lines = [learned] if learned else []
+    lines += remember_decisions(hook_input)
+    if lines:
+        hooklib.emit({"systemMessage": "\n".join(lines)})
+
+
+def remember_decisions(hook_input):
+    """Save the decisions the person stated that are not in the memory yet. The lines to show, or []."""
     entries = read_transcript(hook_input.get("transcript_path"))
     if not entries:
-        return
+        return []
     root = store.project_root(hook_input)
     session_id = hook_input.get("session_id") or ""
     records = store.load_records(root)
@@ -141,11 +164,11 @@ def main(hook_input):
             rec, _ = store.add_record(root, rec)
             records = store.load_records(root)
             added.append(rec)
-    if added:
-        lines = ["never-say-it-twice remembered: " + "; ".join(
-            "%s (%s)" % (store._one_line(r["what"], 60), r["id"]) for r in added)]
-        lines += [store.replaced_line(r) for r in added if store.replaced_line(r)]
-        hooklib.emit({"systemMessage": "\n".join(lines)})
+    if not added:
+        return []
+    lines = ["never-say-it-twice remembered: " + "; ".join(
+        "%s (%s)" % (store._one_line(r["what"], 60), r["id"]) for r in added)]
+    return lines + [store.replaced_line(r) for r in added if store.replaced_line(r)]
 
 
 if __name__ == "__main__":

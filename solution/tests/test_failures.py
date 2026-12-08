@@ -153,7 +153,8 @@ class LearnTest(unittest.TestCase):
                                                      "revision or path not in the working tree.")
         self.post("git branch -a && git log trunk -3 --oneline", stdout="* trunk\nabc123 subject")
         [rec] = store.load_records(self.root)
-        self.assertEqual(rec["what"], "Use `git log trunk -3 --oneline`, not `git log main -3 --oneline`")
+        self.assertEqual(rec["what"], "Use `git log trunk -3 --oneline`, not `git log main -3 --oneline`: there is no "
+                                      "branch or revision `main` here")
         self.assertEqual(rec["applies"]["tools"], ["Bash:git log main*"])
         self.assertEqual(failures.load_pending(self.root), [])
 
@@ -162,7 +163,8 @@ class LearnTest(unittest.TestCase):
         self.post("git branch -a; echo '---'; git remote -v; echo '---'; git log trunk -3 --format='%h; %s'",
                   stdout="* trunk\n---\n---\nabc123; subject")
         [rec] = store.load_records(self.root)
-        self.assertEqual(rec["what"], "Use `git log trunk -3 --format=%h; %s`, not `git log main -3`")
+        self.assertEqual(rec["what"], "Use `git log trunk -3 --format=%h; %s`, not `git log main -3`: there is no "
+                                      "branch or revision `main` here")
 
     def test_a_part_before_a_semicolon_is_not_known_to_have_worked(self):
         # "a; b" exits with b's status: a may have failed again.
@@ -263,8 +265,194 @@ class SeparatorLearnTest(unittest.TestCase):
         self.post("pnpm check:links")
         [rec] = store.load_records(self.root)
         self.assertEqual(rec["kind"], "failure")
-        self.assertEqual(rec["what"], "Use `pnpm check:links`, not `pnpm run check-links`")
+        self.assertEqual(rec["what"], "Use `pnpm check:links`, not `pnpm run check-links`: there is no package "
+                                      "script `check-links` here")
         self.assertIn("Missing script: check-links", rec["why"])
+
+
+UNKNOWN_MAIN = ("Exit code 128\nfatal: ambiguous argument 'main': unknown revision or path not in the working tree.\n"
+                "Use '--' to separate paths from revisions, like this:")
+
+
+def git_repo(root, branch="trunk"):
+    """A git repository at root with one commit on branch (no user config of the machine is needed or used)."""
+    import subprocess
+    env = dict(os.environ, GIT_AUTHOR_NAME="eval", GIT_AUTHOR_EMAIL="eval@example.invalid",
+               GIT_COMMITTER_NAME="eval", GIT_COMMITTER_EMAIL="eval@example.invalid")
+    for args in (["init", "-q", "-b", branch], ["commit", "-q", "--allow-empty", "-m", "Calculator: divide"]):
+        subprocess.run(["git"] + args, cwd=root, env=env, check=True, capture_output=True)
+
+
+class PatternTest(unittest.TestCase):
+    """The pattern of a failing command is the program, its subcommand and the words it is about, not its options:
+    "git log -3 --format=… main" is "git log main", which also covers the same mistake with other options and
+    never covers "git log -3 trunk"."""
+
+    def test_options_are_passed_over(self):
+        cases = (("git log -3 --format='%h %s' main --", "git log main"), ("git log --oneline -3 main", "git log main"),
+                 ("git log main -3 --oneline", "git log main"), ("npm test", "npm test"),
+                 ("npm run build -- --prod", "npm run build"), ("pnpm run check-links", "pnpm run check-links"),
+                 ("git log -n 3 main", "git log main"), ("./scripts/build.sh --fast", "./scripts/build.sh"))
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(failures.describe_command(command)["pattern"], want)
+
+
+class MissingTest(unittest.TestCase):
+    """What a not-found error says is missing: a git revision, a package script, a command, a make target or a
+    Python module. Any other failure (tests failing, a build error) names nothing missing."""
+
+    def test_each_kind(self):
+        cases = (
+            ("fatal: ambiguous argument 'main': unknown revision or path not in the working tree.", ("revision", "main")),
+            ("fatal: bad revision 'main'", ("revision", "main")),
+            ("fatal: invalid reference: release/2", ("revision", "release/2")),
+            ("error: pathspec 'main' did not match any file(s) known to git", ("pathspec", "main")),
+            ("ERR_PNPM_NO_SCRIPT  Missing script: check-links", ("script", "check-links")),
+            ('npm ERR! Missing script: "lint"', ("script", "lint")),
+            ('error Command "lint" not found.', ("script", "lint")),
+            ("bash: pnpx: command not found", ("command", "pnpx")),
+            ("zsh: command not found: pnpx", ("command", "pnpx")),
+            ("make: *** No rule to make target 'deploy'.  Stop.", ("make target", "deploy")),
+            ("ModuleNotFoundError: No module named 'requests'", ("module", "requests")),
+        )
+        for error, want in cases:
+            with self.subTest(error=error):
+                self.assertEqual(failures.missing([error]), want)
+        for error in ("3 failing", "Error: expected 2 to equal 3", "fatal: not a git repository", ""):
+            with self.subTest(error=error):
+                self.assertIsNone(failures.missing([error]))
+
+    def test_the_missing_thing_is_said_in_plain_words(self):
+        self.assertEqual(failures.missing_words(("revision", "main")), "there is no branch or revision `main` here")
+        self.assertEqual(failures.missing_words(("script", "lint")), "there is no package script `lint` here")
+        self.assertEqual(failures.missing_words(("command", "pnpx")), "there is no command `pnpx` here")
+
+
+class NotFoundLearnTest(unittest.TestCase):
+    """A failure that says something is missing is learned with what is missing, and kept even when no working
+    form follows; a command that repeats it while the thing is still missing is denied, with what exists."""
+    tearDown, post, pre = LearnTest.tearDown, LearnTest.post, LearnTest.pre
+
+    def setUp(self):
+        LearnTest.setUp(self)
+        git_repo(self.root)
+
+    def stop(self, session=SESSION):
+        proc = run_hook("stop.py", {"session_id": session, "cwd": self.root, "hook_event_name": "Stop",
+                                    "stop_hook_active": False}, self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stdout
+
+    def deny_reason(self, command, session="later"):
+        out = self.pre(command, session)
+        if not out.strip():
+            return None
+        hso = json.loads(out)["hookSpecificOutput"]
+        return hso.get("permissionDecisionReason") if hso.get("permissionDecision") == "deny" else None
+
+    def test_a_learned_record_names_what_is_missing(self):
+        self.post("git log main -3 --oneline", error=UNKNOWN_MAIN)
+        self.post("git log trunk -3 --oneline", stdout="abc123 subject")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["what"], "Use `git log trunk -3 --oneline`, not `git log main -3 --oneline`: there is "
+                                      "no branch or revision `main` here")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git log main*"])
+
+    def test_an_unresolved_not_found_failure_is_kept_at_the_end_of_the_turn(self):
+        self.post("git log -3 --format='%h %s' main --", error=UNKNOWN_MAIN)
+        self.assertEqual(store.load_records(self.root), [])  # a working form may still come in this turn
+        self.stop()
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["kind"], "failure")
+        self.assertEqual(rec["what"], "`git log main` fails here: there is no branch or revision `main` here "
+                                      "(branches: trunk)")
+        self.assertIn("unknown revision", rec["why"])
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git log main*"])
+        self.assertEqual(rec["source"]["who"], "tool-output")
+        self.stop()  # a second end of turn adds nothing
+        self.assertEqual(len(store.load_records(self.root)), 1)
+
+    def test_a_working_form_found_later_replaces_it(self):
+        self.post("git log main -3", error=UNKNOWN_MAIN)
+        self.stop()
+        [first] = store.load_records(self.root, status="active")
+        self.post("git log trunk -3", stdout="abc123 subject")
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "Use `git log trunk -3`, not `git log main -3`: there is no branch or revision "
+                                      "`main` here")
+        self.assertEqual(store.get_record(self.root, first["id"])["status"], "superseded")
+
+    def test_a_failure_that_names_nothing_missing_is_not_kept(self):
+        self.post("npm test", error="Exit code 1\n3 failing\nError: expected 2 to equal 3")
+        self.stop()
+        self.assertEqual(store.load_records(self.root), [])
+
+    def test_a_thing_that_exists_by_the_end_of_the_turn_is_not_kept(self):
+        import subprocess
+        self.post("git log main -3", error=UNKNOWN_MAIN)
+        subprocess.run(["git", "branch", "main"], cwd=self.root, check=True, capture_output=True)
+        self.stop()
+        self.assertEqual(store.load_records(self.root), [])
+        self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_a_script_that_is_missing(self):
+        with open(os.path.join(self.root, "package.json"), "w") as f:
+            json.dump({"scripts": {"check:links": "node check.js", "test": "vitest"}}, f)
+        self.post("pnpm run lint", error="ERR_PNPM_NO_SCRIPT  Missing script: lint")
+        self.stop()
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "`pnpm run lint` fails here: there is no package script `lint` here "
+                                      "(scripts: check:links, test)")
+        self.assertIn("there is no package script `lint` here", self.deny_reason("pnpm run lint"))
+
+    def test_repeating_it_is_denied_while_it_is_still_missing(self):
+        import subprocess
+        self.post("git log main -3", error=UNKNOWN_MAIN)
+        self.stop()
+        reason = self.deny_reason("git log --oneline -3 main --")
+        self.assertIn("would fail again", reason)
+        self.assertIn("there is no branch or revision `main` here (branches: trunk)", reason)
+        self.assertIsNone(self.deny_reason("git log trunk -3"))
+        self.assertIsNone(self.deny_reason("git log --oneline -3 feature"))
+        subprocess.run(["git", "branch", "main"], cwd=self.root, check=True, capture_output=True)
+        self.assertIsNone(self.deny_reason("git log --oneline -3 main --"))  # it exists now: let it run
+
+    def test_a_learned_record_also_denies_the_repeat(self):
+        self.post("git log main -3", error=UNKNOWN_MAIN)
+        self.post("git log trunk -3", stdout="abc123 subject")
+        reason = self.deny_reason("git log main -5 --oneline")
+        self.assertIn("there is no branch or revision `main` here", reason)
+        self.assertIn("Use `git log trunk -3`", reason)
+
+    def test_a_command_not_found_is_kept_but_never_denied(self):
+        # The hook's PATH may not be the one Claude's shell has: "missing" could be wrong, so no denial.
+        self.post("nsit-no-such-tool --version", error="bash: nsit-no-such-tool: command not found")
+        self.stop()
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "`nsit-no-such-tool` fails here: there is no command `nsit-no-such-tool` here")
+        self.assertIsNone(self.deny_reason("nsit-no-such-tool --version"))
+
+    def test_a_pathspec_is_a_branch_or_a_file(self):
+        self.post("git checkout -- src/typo.ts", error="error: pathspec 'src/typo.ts' did not match any file(s) "
+                                                         "known to git")
+        self.stop()
+        [rec] = store.load_records(self.root, status="active")
+        self.assertEqual(rec["what"], "`git checkout src/typo.ts` fails here: git knows no branch or file "
+                                      "`src/typo.ts` here (branches: trunk)")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git checkout src/typo.ts*"])  # not every checkout
+        self.assertIsNotNone(self.deny_reason("git checkout -- src/typo.ts"))
+        self.assertIsNone(self.deny_reason("git checkout -- src/other.ts"))
+        os.makedirs(os.path.join(self.root, "src"))
+        with open(os.path.join(self.root, "src", "typo.ts"), "w") as f:
+            f.write("x\n")
+        self.assertIsNone(self.deny_reason("git checkout -- src/typo.ts"))  # the file is there now
+
+    def test_a_failure_record_with_no_missing_thing_is_never_denied(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.post("pnpm test")
+        self.assertIsNone(self.deny_reason("npm test"))
 
 
 if __name__ == "__main__":

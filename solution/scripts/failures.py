@@ -5,6 +5,12 @@ the same subject succeeds (same script or subcommand word, different form, e.g. 
 failure record is written: "Use `pnpm test`, not `npm test`", why = the error, source.who = tool-output, scoped to
 the failing command pattern and to the script word as a task, so it comes back before the same mistake.
 
+A failure that says something is missing (a git revision, a package script, a command, a make target, a Python
+module: missing) is learned with what is missing in plain words. When no working form follows by the end of the
+turn, it is kept anyway ("`git log main` fails here: there is no branch or revision `main` here (branches: trunk)")
+if the thing is still missing then (settle); a working form found later replaces that record. A command that would
+repeat it while the thing is still missing is denied by the PreToolUse hook (would_fail_again).
+
 Python 3.9+, standard library only.
 """
 import hashlib
@@ -12,6 +18,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import time
 
 import scopes
@@ -173,9 +181,15 @@ def describe_command(command):
     if "/" in words[0] or words[0].endswith((".sh", ".py", ".js")):  # ./build.sh: the script is the subject
         subjects.add(program.lower())
         subjects.add(os.path.splitext(program)[0].lower())
-    pattern = []
-    for w in words[:3]:
-        if pattern and (w == "--" or "/" in w or "=" in w):
+    # The program, its subcommand and the words the command is about, options passed over: "git log -3
+    # --format=%h main" is "git log main" (scopes' matcher passes over options too).
+    pattern = [words[0]]
+    for w in words[1:]:
+        if len(pattern) == 3 or w == "--":
+            break
+        if w.startswith("-") or w.isdigit() or "%" in w or " " in w:
+            continue
+        if "/" in w or "=" in w:
             break
         pattern.append(w)
     return {"text": " ".join(words), "pattern": " ".join(pattern), "program": program, "subjects": subjects}
@@ -258,6 +272,110 @@ def error_lines(output, limit=2):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# What a failure says is missing
+
+_Q = r"""['"`‘’]?"""
+_MISSING = (
+    ("revision", re.compile(r"ambiguous argument '([^']+)': unknown revision")),
+    ("revision", re.compile(r"\bbad revision '([^']+)'")),
+    ("revision", re.compile(r"\binvalid reference: (\S+)")),
+    ("pathspec", re.compile(r"\bpathspec '([^']+)' did not match any file\(s\) known to git")),
+    ("revision", re.compile(r"\bcouldn't find remote ref (\S+)")),
+    ("script", re.compile(r"\bMissing script:? %s([\w:.@/-]+)" % _Q)),
+    ("script", re.compile(r'\bCommand "([^"]+)" not found')),
+    ("command", re.compile(r"\bcommand not found: ([\w.+-]+)")),
+    ("command", re.compile(r"(?:^|\s)([\w.+-]+): command not found")),
+    ("make target", re.compile(r"No rule to make target %s([^'’`\s]+?)%s[.,]" % (_Q, _Q))),
+    ("module", re.compile(r"No module named %s([\w.]+)" % _Q)),
+)
+_MISSING_WORDS = {"revision": "there is no branch or revision `%s` here",
+                  "pathspec": "git knows no branch or file `%s` here", "script": "there is no package script `%s` here",
+                  "command": "there is no command `%s` here", "make target": "there is no make target `%s` here",
+                  "module": "there is no Python module `%s` here"}
+
+
+def missing(error_lines):
+    """(kind, name) for an error that says something does not exist: ("revision", "main") from git's "unknown
+    revision", ("script", "lint"), ("command", "pnpx"), ("make target", "deploy"), ("module", "requests"). None
+    for any other failure: a failing test or a build error names nothing missing."""
+    for line in error_lines or ():
+        for kind, pattern in _MISSING:
+            m = pattern.search(line or "")
+            if m:
+                return kind, m.group(1).strip("'\"`‘’")
+    return None
+
+
+def missing_words(found):
+    return _MISSING_WORDS[found[0]] % found[1]
+
+
+def _git(root, *args):
+    try:
+        proc = subprocess.run(["git"] + list(args), cwd=root, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc
+
+
+def _package_scripts(root):
+    try:
+        with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
+            scripts = json.load(f).get("scripts")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return list(scripts) if isinstance(scripts, dict) else None
+
+
+def exists_now(root, found):
+    """True when what the failure said was missing is there now, False when it is still missing, None when the
+    plugin cannot tell (a Python module, a folder that is no git repository)."""
+    kind, name = found
+    if kind in ("revision", "pathspec"):
+        proc = _git(root, "rev-parse", "--verify", "--quiet", name + "^{commit}")
+        if proc is None or _git(root, "rev-parse", "--git-dir").returncode != 0:
+            return None
+        if proc.returncode == 0:
+            return True
+        return os.path.exists(os.path.join(root, name)) if kind == "pathspec" else False
+    if kind == "script":
+        scripts = _package_scripts(root)
+        return None if scripts is None else name in scripts
+    if kind == "command":
+        return shutil.which(name) is not None
+    if kind == "make target":
+        try:
+            with open(os.path.join(root, "Makefile"), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return None
+        return bool(re.search(r"(?m)^%s\s*:" % re.escape(name), text))
+    return None
+
+
+def what_exists(root, found):
+    """The things of that kind that do exist, for the record: "branches: trunk", "scripts: check:links, test"."""
+    kind = found[0]
+    if kind in ("revision", "pathspec"):
+        proc = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+        names = proc.stdout.split() if proc is not None and proc.returncode == 0 else []
+        label = "branches"
+    elif kind == "script":
+        names, label = _package_scripts(root) or [], "scripts"
+    else:
+        return ""
+    if not names:
+        return ""
+    shown = ", ".join(names[:8]) + (", …" if len(names) > 8 else "")
+    return "%s: %s" % (label, shown)
+
+
+def _missing_said(root, found):
+    there = what_exists(root, found)
+    return missing_words(found) + (" (%s)" % there if there else "")
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Pending failures
 
 
@@ -305,6 +423,11 @@ def save_pending(root, command, error, session_id):
     return item
 
 
+def _save_item(item):
+    data = {k: v for k, v in item.items() if not k.startswith("_")}
+    store._write_text(item["_path"], json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
 def clear_pending(item):
     try:
         os.unlink(item["_path"])
@@ -316,13 +439,91 @@ def clear_pending(item):
 # Learning
 
 
+def _pattern(item, found):
+    """The failing command's pattern, with the missing thing added when the pattern stopped before it: "git
+    checkout -- src/typo.ts" is "git checkout src/typo.ts", not every checkout."""
+    pattern = item["pattern"]
+    if found and found[1] not in pattern.split():
+        pattern += " " + found[1]
+    return pattern
+
+
 def failure_record(item, worked, session_id):
     error = "; ".join(item["error"]) or "it failed"
     tasks = [s for s in item["subjects"] if "." not in s and len(s) >= 3][:2]
+    found = missing(item["error"])
+    what = "Use `%s`, not `%s`" % (worked["text"], item["command"])
+    if found:
+        what += ": " + missing_words(found)
     return store.new_record(
-        "failure", "Use `%s`, not `%s`" % (worked["text"], item["command"]), why=error, who="tool-output",
+        "failure", what, why=error, who="tool-output",
         said="`%s` failed: %s" % (item["command"], " / ".join(item["error"])), session=session_id or "",
-        tools=["Bash:%s*" % item["pattern"]], tasks=tasks)
+        tools=["Bash:%s*" % _pattern(item, found)], tasks=tasks)
+
+
+def unresolved_record(root, item, found):
+    """The record for a not-found failure no working form followed: what fails and what is missing."""
+    tasks = [s for s in item["subjects"] if "." not in s and len(s) >= 3][:2]
+    pattern = _pattern(item, found)
+    return store.new_record(
+        "failure", "`%s` fails here: %s" % (pattern, _missing_said(root, found)),
+        why="; ".join(item["error"]) or "it failed", who="tool-output",
+        said="`%s` failed: %s" % (item["command"], " / ".join(item["error"])), session=item.get("session") or "",
+        tools=["Bash:%s*" % pattern], tasks=tasks)
+
+
+def settle(root, session_id=None):
+    """At the end of a turn (session_id: that session's failures) or at session start (None: every one left):
+    a pending failure that says something is missing, with no working form after it, becomes a failure record
+    while the thing is still missing. The pending item stays, marked, so that a working form found later replaces
+    the record. Returns the records written."""
+    written = []
+    for item in load_pending(root):
+        if item.get("settled_as") or (session_id is not None and item.get("session") != session_id):
+            continue
+        found = missing(item.get("error"))
+        if found is None:
+            continue
+        if exists_now(root, found):
+            clear_pending(item)  # it is there now: nothing to keep
+            continue
+        if any(r["applies"]["tools"] and scopes.tool_matches(r, "Bash", {"command": item["command"]}, [])
+               for r in store.load_records(root, status="active")):
+            clear_pending(item)  # a record already covers it
+            continue
+        rec, _ = store.add_record(root, unresolved_record(root, item, found))
+        item["settled_as"] = rec["id"]
+        _save_item(item)
+        written.append(rec)
+    return written
+
+
+# What a repeat is denied for: things checked in the project itself. A command that was not found is only reminded:
+# the hook's PATH can differ from the one Claude's shell has (nvm, a shell rc file), so "missing" could be wrong.
+DENY_KINDS = ("revision", "pathspec", "script", "make target")
+
+
+def would_fail_again(root, command):
+    """(record, the missing thing said with what exists) for an active failure record this Bash command repeats,
+    when the record says something is missing (DENY_KINDS), the command names it, and it is checked to be missing
+    still. None otherwise: a failure that names nothing missing, or one that cannot be checked, never stops a
+    command."""
+    if not isinstance(command, str):
+        return None
+    try:
+        words = set(shlex.split(command))
+    except ValueError:
+        words = set(command.split())
+    for rec in store.load_records(root, status="active"):
+        if rec["kind"] != "failure" or not rec["applies"]["tools"]:
+            continue
+        if not scopes.tool_matches(rec, "Bash", {"command": command}, []):
+            continue
+        found = missing([rec["why"], rec["source"]["said"]])
+        if found is None or found[0] not in DENY_KINDS or found[1] not in words or exists_now(root, found) is not False:
+            continue
+        return rec, _missing_said(root, found)
+    return None
 
 
 def learn_from_success(root, command, session_id):
@@ -343,11 +544,13 @@ def learn_from_success(root, command, session_id):
         if worked is None:
             continue
         rec = failure_record(item, worked, session_id)
-        active = store.load_records(root, status="active")
+        settled = item.get("settled_as")  # kept at the end of a turn with no working form: this one replaces it
+        active = [r for r in store.load_records(root, status="active") if r["id"] != settled]
         known = any(r["what"] == rec["what"] or (r["applies"]["tools"] and scopes.tool_matches(
             r, "Bash", {"command": item["command"]}, [])) for r in active)
         if not known:  # Claude may already have saved what it learned, with more context than we have
-            rec, _ = store.add_record(root, rec)
+            still = settled and store.get_record(root, settled)
+            rec, _ = store.add_record(root, rec, supersedes=settled if still and still["status"] == "active" else None)
             written.append(rec)
         clear_pending(item)
     return written
