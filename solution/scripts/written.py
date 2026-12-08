@@ -35,20 +35,6 @@ _EDIT_VERB = re.compile(r"\b(?:edit|edits|editing|hand-edit|change|changes|chang
                         r"moving|update|updating|create|creating|add|adding|alter|altering|read|reading|open|"
                         r"opening)\b", re.I)
 _PATHS_KEY = re.compile(r"^\s*paths\s*:")
-# Words after the command or path that make the rule hold only sometimes: "without asking me", "on prod",
-# "unless the schema changed". In English, Serbian, German, Spanish and French. The fillers of enforce._FILLER_END
-# ("in this repo", "here") are none.
-_QUALIFIER_WORDS = (
-    r"without|unless|until|outside|except|other\s+than|only|before|after|while|during|on\s+prod|on\s+production|"
-    r"in\s+prod|in\s+production|in\s+ci|on\s+ci|in\s+staging|on\s+main|on\s+master|"
-    r"bez|osim|samo|pre|posle|van|izvan|"
-    r"ohne|au(?:ß|ss)er|nur|vor|nach|au(?:ß|ss)erhalb|"
-    r"sin|salvo|excepto|s[óo]lo|antes|despu[ée]s|fuera|"
-    r"sans|sauf|seulement|avant|apr[èe]s|hors")
-_QUALIFIER = re.compile(r"(?<!\w)(?:%s)(?!\w)" % _QUALIFIER_WORDS, re.I)
-_QUALIFIER_FIRST = re.compile(r"(?:%s)(?!\w)" % _QUALIFIER_WORDS, re.I)
-_PATH_QUALIFIER = re.compile(r"(?<!\w)directly(?!\w)", re.I)  # "Don't edit src/generated/ directly": use codegen
-_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 _SKIPPED_FILE = ".written-skipped"
 
 
@@ -101,50 +87,20 @@ def _names(body, root):
     """ "command" or "path" when the rule line body forbids a command or a change to a path in the project, else
     None."""
     probe = _probe(body)
-    if enforce.implied_commands(probe):
+    if enforce.named_commands(probe):
         return "command"
     forbidden = enforce._forbidden_part(probe)
-    if forbidden and _EDIT_VERB.search(forbidden[1]) and enforce.implied_paths(probe, root):
+    if forbidden and _EDIT_VERB.search(forbidden[1]) and enforce._named_paths(probe, root):
         return "path"
     return None
 
 
-def _outside_spans(pattern, text):
-    """The first match of pattern in text that is not inside a backticked span, or None."""
-    spans = [m.span() for m in re.finditer(r"`[^`]*`", text)]
-    return next((m for m in pattern.finditer(text) if not any(a < m.end() and m.start() < b for a, b in spans)),
-                None)
-
-
 def qualified(body, root, names=None):
-    """True when the words after the command or path the line forbids (to the end of its sentence) hold a
-    qualifier: "without asking me", "outside tmp/", "on prod", "unless the schema changed" ("directly" too, for a
-    path). The clause the forbidden part ends at counts only through its first word ("unless", "while", ", except
-    ..."); a reason after it ("because ... before") does not. A command written without backticks is left as it
-    is: its words are its pattern."""
+    """True when the words after the command or path the line forbids hold a qualifier (enforce.condition):
+    "without asking me", "outside tmp/", "on prod", "unless the schema changed" ("directly" too, for a path), with
+    or without backticks around the command ("Never push to main without asking me")."""
     names = names or _names(body, root)
-    forbidden = enforce._forbidden_part(_probe(body))
-    if not (names and forbidden):
-        return False
-    negation, part = forbidden
-    rest = tidy.body_of(body)[negation.end():].strip()
-    spans = list(re.finditer(r"`[^`]*`", part))
-    if spans:
-        start = spans[-1].end()
-    elif names == "path":
-        start = enforce.path_words(part, root)[-1][0].end()
-    else:
-        return False
-    after = rest[start:]
-    sentence_end = _outside_spans(_SENTENCE_END, after)
-    if sentence_end:
-        after = after[:sentence_end.start()]
-    end = enforce._clause_end(after)
-    head, tail = (after[:end.start()], after[end.start():]) if end else (after, "")
-    tail = re.sub(r"^[\s,;:()\u2014-]+", "", tail)
-    if _QUALIFIER.search(head) or _QUALIFIER_FIRST.match(tail):
-        return True
-    return names == "path" and bool(_PATH_QUALIFIER.search(head) or _PATH_QUALIFIER.match(tail))
+    return bool(names) and bool(enforce.condition(_probe(body), root))
 
 
 def enforceable(body, root):

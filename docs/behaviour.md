@@ -63,7 +63,12 @@ code, never by judgment: a word-by-word pattern on the command, a glob on the pa
 logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
 A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
-`tee`, `cp`, `mv`, `rm` or `touch` there count, while `cat`, `grep` or `git diff` only read and count nothing.
+`tee`, `cp`, `mv`, `rm` or `touch` there count, and so do `git checkout -- <file>`, `git restore <file>` (not
+`--staged` alone), `git clean -f`, a formatter that writes (`prettier --write`, `eslint --fix`, `biome format
+--write`, `black`, `ruff format`, `gofmt -w`, `rustfmt`), and `find <dir> -delete`, `find <dir> -exec rm` or
+`find <dir> | xargs rm`, which empty the whole folder. A relative file is read from where `cd` left the shell on
+that line: `cd wiki/families && sed -i '' s/a/b/ x.md` writes `wiki/families/x.md`. `cat`, `grep`, `git diff` and
+`prettier --check` only read and count nothing.
 Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
 wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits. "Again" counts
 only with someone to blame: "install it with npm again, please" asks, it doesn't correct. Restating a decision
@@ -86,7 +91,28 @@ same way ("Nikad ne pokreći git stash", "Nie git stash ausführen", "N'utilise 
 broader than what was said. When a rule names no command or path the plugin can be sure of, `remember` says so;
 when it does, `remember` says what breaches are counted on. Options are no way around a pattern:
 `git -C . stash list`, `git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all
-`git stash`, while `git log stash` is not.
+`git stash`, while `git log stash` is not. Neither is the shell: `eval 'git stash'`, `` echo `git stash` ``,
+`$(git stash)`, `sh -c "git stash"`, a command split over lines with `\`, and `g=git; $g stash` (a variable set
+earlier on the same line) are all `git stash`.
+
+Words after a command in backticks are part of it when they are shell words: "Never run `git push` to main" counts
+`git push origin main`, not `git push origin redesign/v2`; "in this repo", "here" and "anything under public/" are
+not. For `git push` a branch is matched by where the refspec writes: `HEAD:main`, `feature:main`, `+main` and
+`refs/heads/main` are all main, while `main:backup` writes to backup. A leading `+` is a force on its own, so
+"Never force-push to main" counts `git push origin +main`, and `--force-with-lease` and `--force-if-includes` too.
+
+A package script is every way to run it. With `"db:push": "prisma db push"` in the project's package.json, a rule
+about `pnpm db:push` counts `pnpm run db:push`, `npm run db:push`, `yarn db:push`, `bun run db:push`,
+`pnpm --filter x db:push`, and what the script runs: `prisma db push`, `pnpm exec prisma db push`,
+`npx prisma db push`, `bunx prisma db push`, `./node_modules/.bin/prisma db push`. A rule about `prisma db push`
+counts `pnpm db:push` the other way round, and a script that calls a script (`"db:sync": "pnpm db:push"`) is
+followed once. Only the script's first command is read, as written: nothing is guessed. Without a package.json,
+`pnpm db:push` still counts `pnpm run db:push`. `remember` lists every spelling it will count.
+
+A rule with a condition ("Never push to main without asking me", "Never run `git push` unless the tests pass") is
+not enforced, with or without backticks: it holds only sometimes, and the plugin cannot tell when. It still comes
+back on a prompt that names its command's words (push, main), and `remember` says so: "reminded on every prompt
+about push and main; not enforced automatically, the rule has a condition ('without asking me')".
 
 A "never" line you wrote yourself in CLAUDE.md, `.claude/CLAUDE.md` or a `.claude/rules/*.md` file is enforced
 too. At session start each one that names a command ("Never run `npm install`") or a change to a path in the
@@ -99,7 +125,7 @@ can't match ("Never commit .env") are not imported. Neither are rules files scop
 only there. A line with a qualifier after the command or path is not imported either: "Never run `git push` without
 asking me", "Don't run `rm -rf` outside tmp/", "Never run `pnpm db:export` in CI", "Never edit `src/generated/`
 unless the schema changed". Such a line holds only sometimes, and the plugin cannot tell when. The qualifiers it
-knows are words like without, unless, until, outside, except, only, before, after, while, on prod, in CI and on
-main, and "directly" for a path, plus the same words in Serbian, German, Spanish and French. "In this repo" or
+knows are words like without, unless, until, outside, except, only, before, after, when, while, if, on prod, to
+prod, in CI and on main, and "directly" for a path, plus the same words in Serbian, German, Spanish and French. "In this repo" or
 "here" is no qualifier. The first session start that sees such a line says once that it is not enforced. A record
 imported from that line by an earlier version is retired with that reason.

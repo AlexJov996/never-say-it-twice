@@ -188,3 +188,94 @@ class RuleFileTest(DeliveryCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShellFormsTest(unittest.TestCase):
+    """The command inside eval, backticks, a backslash-newline and a variable set on the same line is read too."""
+
+    def test_git_stash_in_every_shell_form(self):
+        rec = store.new_record("rule", "Never run `git stash`")
+        import enforce
+        for command in ("eval 'git stash'", 'eval "git stash"', "echo `git stash`", "git \\\nstash",
+                        "g=git; $g stash", 'cmd="git stash"; $cmd', "$(git stash)", "xargs git stash",
+                        'sh -c "git stash"', "sudo git stash", "git -C . stash",
+                        "git stash list"):  # the pattern's words are a prefix: today's behaviour, kept
+            with self.subTest(command=command):
+                self.assertTrue(enforce.action_matches(rec, "Bash", {"command": command}, []))
+        for command in ("echo 'git stash'", "git commit -m 'git stash'", "echo '`git stash`'", "git status"):
+            with self.subTest(command=command):
+                self.assertFalse(enforce.action_matches(rec, "Bash", {"command": command}, []))
+
+    def test_simple_commands_sees_inside(self):
+        self.assertIn(["git", "stash"], scopes.simple_commands("eval 'git stash'"))
+        self.assertIn(["git", "stash"], scopes.simple_commands("echo `git stash`"))
+        self.assertIn(["git", "stash"], scopes.simple_commands("git \\\nstash"))
+        self.assertIn(["git", "stash"], scopes.simple_commands('cmd="git stash"; $cmd'))
+        self.assertIn(["git", "stash"], scopes.simple_commands("g=git; ${g} stash"))
+
+
+class WrittenPathsTest(unittest.TestCase):
+    """The files a shell command writes, for writers the plain path matcher does not see."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-written-"))
+        for rel in ("wiki/families/x.md", "lib/a.ts"):
+            os.makedirs(os.path.join(self.root, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(self.root, rel), "w") as f:
+                f.write("x\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_writers(self):
+        x = ["wiki/families/x.md"]
+        cases = (
+            ("git checkout -- wiki/families/x.md", x),
+            ("git checkout main -- wiki/families/x.md", x),
+            ("git restore wiki/families/x.md", x),
+            ("git restore --staged wiki/families/x.md", []),
+            ("git restore --staged --worktree wiki/families/x.md", x),
+            ("git clean -f wiki/families", ["wiki/families"]),
+            ("git clean -fd", ["**"]),
+            ("git clean -n", []),
+            ("prettier --write wiki/families/x.md", x),
+            ('prettier -w "wiki/**/*.md"', ["wiki/**/*.md"]),  # a glob is kept as written
+            ("eslint --fix lib/a.ts", ["lib/a.ts"]),
+            ("biome format --write lib/a.ts", ["lib/a.ts"]),
+            ("black lib/a.ts", ["lib/a.ts"]),
+            ("ruff format lib/a.ts", ["lib/a.ts"]),
+            ("gofmt -w lib/a.ts", ["lib/a.ts"]),
+            ("rustfmt lib/a.ts", ["lib/a.ts"]),
+            ("find wiki/families -name '*.bak' -delete", ["wiki/families/**"]),
+            ("find wiki -type f -exec rm {} \;", ["wiki/**"]),
+            ("find wiki/families -name '*.md' | xargs rm", ["wiki/families/**"]),
+            ("ls wiki/families/*.md | xargs -0 rm", ["wiki/families/**"]),
+            ("find wiki/families -name '*.md' | xargs -I{} rm {}", ["wiki/families/**"]),
+            ("cd wiki/families && sed -i '' s/a/b/ x.md", x),
+            ("cd wiki && cd families && touch y.md", ["wiki/families/y.md"]),
+            ("(cd wiki/families; rm x.md)", x),
+            # Commands that only read write nothing.
+            ("git diff wiki/families/x.md", []),
+            ("prettier --check wiki/families/x.md", []),
+            ("grep -r pnpm wiki", []),
+            ("find wiki -name '*.md'", []),
+            ("black --check lib/a.ts", []),
+            ("gofmt -l lib/a.ts", []),
+            ("git checkout main", []),
+        )
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(scopes.written_paths_in_command(command, self.root), want)
+
+    def test_a_subshell_cd_ends_with_it(self):
+        self.assertEqual(scopes.written_paths_in_command("(cd wiki; touch a.md); touch b.md", self.root),
+                         ["wiki/a.md", "b.md"])
+
+    def test_a_folder_written_whole_touches_the_rules_inside_it(self):
+        self.assertTrue(scopes.glob_match("wiki/families/x.md", "wiki/families/**"))
+        self.assertTrue(scopes.glob_match("wiki/families/**", "wiki/**"))
+        self.assertTrue(scopes.glob_match("wiki/**", "wiki/families/**"))
+        self.assertTrue(scopes.glob_match("src/generated/**", "**"))
+        self.assertTrue(scopes.glob_match("wiki/families/x.md", "wiki/**/*.md"))
+        self.assertFalse(scopes.glob_match("lib/a.ts", "wiki/families/**"))
+        self.assertFalse(scopes.glob_match("wiki/families/x.json", "wiki/**/*.md"))
