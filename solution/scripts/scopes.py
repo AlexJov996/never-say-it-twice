@@ -339,11 +339,8 @@ def paths_in_tool_input(tool_name, tool_input, root, cwd=None):
     return found
 
 
-# What a shell command writes. A redirection: an optional fd number or &, the operator, and the target either
-# attached (">/dev/null") or as the next word. "2>&1" is read by the tokenizer as "2>", "&", "1": a "2>" with no
-# target writes nothing.
-_REDIRECT = re.compile(r"^(?:\d*|&)(>>|>\||>|<>|<<<|<<-|<<|<)(.*)$")
-_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+# What a shell command writes, read by a tokenizer of its own (_shell_tokens) that knows what was quoted: a quoted
+# ">" is text (grep ">" f), an unquoted one is a redirection even when glued to the words around it (echo x>>f).
 # Programs that change the files they are given, and the options of each that take a value.
 _WRITERS = {
     "sed": {"-e", "-f", "-l", "--expression", "--file", "--line-length"},
@@ -353,37 +350,144 @@ _WRITERS = {
 }
 
 
-def _strip_heredocs(command):
-    """command without the bodies of its here-documents: their lines are text for the program, not commands."""
-    out, pending = [], []
-    for line in command.split("\n"):
-        if pending:
-            if line.strip() == pending[0]:
-                pending.pop(0)
-            continue
-        out.append(line)
-        pending.extend(m.group(2) for m in _HEREDOC.finditer(line))
-    return "\n".join(out)
+_CONTROL_OPS = ("&&", "||", "|&", ";;", "|", ";", "&", "(", ")")
+# Longest first. ">&" and "<&" take a file descriptor ("2>&1", ">&-") or, for ">&", a file (">&both.log").
+_REDIRECT_OPS = ("&>>", "&>", ">>", ">|", ">&", "<<<", "<<-", "<<", "<&", "<>", ">", "<")
 
 
-def _redirects(words):
-    """(the words that are the program and its arguments, the files its output is redirected to)."""
-    args, targets, i = [], [], 0
-    while i < len(words):
-        m = _REDIRECT.match(words[i]) if words[i] else None
-        if not m:
-            args.append(words[i])
+class _Unbalanced(ValueError):
+    pass
+
+
+def _quoted_word(text, i):
+    """Read one shell word from text[i] on, the way the shell does: quotes and backslashes removed, $(...), ${...}
+    and backquotes kept whole (what runs inside them is not read). Returns (word, index after it); the word is ""
+    for an empty quoted string ('') and None when nothing is there."""
+    out, n, found = [], len(text), False
+    while i < n:
+        c = text[i]
+        if c in " \t\n" or c in ";&|()<>":
+            break
+        found = True
+        if c == "\\":
+            if i + 1 < n and text[i + 1] != "\n":
+                out.append(text[i + 1])
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end == -1:
+                raise _Unbalanced()
+            out.append(text[i + 1:end])
+            i = end + 1
+        elif c == '"':
             i += 1
-            continue
-        target = m.group(2)
-        if not target and i + 1 < len(words):
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                    i += 1
+                out.append(text[i])
+                i += 1
+            if i >= n:
+                raise _Unbalanced()
             i += 1
-            target = words[i]
-        if m.group(1).startswith(">") or m.group(1) == "<>":
-            if target and not target.startswith("&"):
+        elif c == "$" and i + 1 < n and text[i + 1] in "({":
+            close, depth, j = ")" if text[i + 1] == "(" else "}", 0, i + 1
+            while j < n:
+                if text[j] == text[i + 1]:
+                    depth += 1
+                elif text[j] == close:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= n:
+                raise _Unbalanced()
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                raise _Unbalanced()
+            out.append(text[i:end + 1])
+            i = end + 1
+        else:
+            out.append(c)
+            i += 1
+    return ("".join(out) if found else None), i
+
+
+def _shell_tokens(command):
+    """The tokens of a shell command line: ("word", text), ("op", control operator) or ("redirect", operator,
+    target). A here-document's body is skipped, a # comment too. Raises _Unbalanced for an unclosed quote."""
+    tokens, heredocs, i, n = [], [], 0, len(command)
+    while i < n:
+        c = command[i]
+        if c in " \t":
+            i += 1
+        elif c == "\n":
+            tokens.append(("op", ";"))
+            i += 1
+            for delimiter in heredocs:  # the body runs up to the delimiter line
+                while i < n:
+                    end = command.find("\n", i)
+                    line = command[i:] if end == -1 else command[i:end]
+                    i = n if end == -1 else end + 1
+                    if line.strip() == delimiter:
+                        break
+            heredocs = []
+        elif c == "#":
+            end = command.find("\n", i)
+            i = n if end == -1 else end
+        elif c in "<>" or command.startswith("&>", i):
+            op = next(o for o in _REDIRECT_OPS if command.startswith(o, i))
+            i += len(op)
+            while i < n and command[i] in " \t":
+                i += 1
+            target, i = _quoted_word(command, i)
+            if op in ("<<", "<<-") and target is not None:
+                heredocs.append(target)
+            tokens.append(("redirect", op, target or ""))
+        elif c in ";&|()":
+            op = next(o for o in _CONTROL_OPS if command.startswith(o, i))
+            tokens.append(("op", op))
+            i += len(op)
+        else:
+            start = i
+            word, i = _quoted_word(command, i)
+            if i < n and command[i] in "<>" and command[start:i].isdigit():
+                # "2>err.log": the digits are the descriptor the redirection is for, not a word
+                continue
+            tokens.append(("word", word))
+    return tokens
+
+
+def _write_commands(command, depth=0):
+    """[(words, redirection targets written)] for each simple command of a shell command line, the words with
+    leading assignments and wrappers dropped and `bash -c "..."` looked inside. [] when it can't be read."""
+    if not isinstance(command, str) or depth > 2:
+        return []
+    try:
+        tokens = _shell_tokens(command)
+    except _Unbalanced:
+        return []
+    out, words, targets = [], [], []
+    for token in tokens + [("op", ";")]:
+        if token[0] == "word":
+            words.append(token[1])
+        elif token[0] == "redirect":
+            op, target = token[1], token[2]
+            fd = re.fullmatch(r"\d+|-", target or "-")
+            if (op.startswith((">", "&>")) or op == "<>") and not (op == ">&" and fd) and target:
                 targets.append(target)
-        i += 1
-    return args, targets
+        else:
+            words = _drop_wrappers(words)
+            if len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c":
+                out.extend(_write_commands(words[2], depth + 1))
+                if targets:
+                    out.append(([], targets))
+            elif words or targets:
+                out.append((words, targets))
+            words, targets = [], []
+    return out
 
 
 def _operands(words, value_options):
@@ -447,12 +551,11 @@ def written_paths_in_command(command, root, cwd=None):
     """The project-relative paths a shell command writes: the targets of > and >> (not 2>&1, not /dev/null or
     anything else outside the project), the file arguments of sed -i, tee, touch, truncate, chmod, chown, rm, and
     the target of cp and mv (and the files mv moves away). A command that only reads (cat, grep, ls, git diff,
-    sed without -i) writes nothing. [] for a command that can't be parsed."""
-    commands = simple_commands(_strip_heredocs(command)) if isinstance(command, str) else None
+    sed without -i) writes nothing. Quotes are respected: grep ">" f writes nothing, echo x>>f writes f. [] for a
+    command that can't be parsed (an unclosed quote)."""
     found = []
-    for words in commands or []:
-        args, targets = _redirects(words)
-        for word in targets + _files_written(args):
+    for words, targets in _write_commands(command):
+        for word in targets + _files_written(words):
             rel = relative_path(word.rstrip("/") or word, root, cwd)
             if rel and rel not in found:
                 found.append(rel)

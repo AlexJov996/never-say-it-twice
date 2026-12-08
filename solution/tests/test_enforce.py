@@ -473,6 +473,12 @@ class ShellWriteTest(EnforceCase):
             with self.subTest(command):
                 self.assertEqual(self.breaches_of(command), 0)
 
+    def test_a_quoted_angle_bracket_is_no_write_and_a_glued_one_is(self):
+        self.assertEqual(self.breaches_of('grep ">" src/generated/x.ts'), 0)
+        self.assertEqual(self.breaches_of("grep '>>' src/generated/x.ts"), 0)
+        self.assertEqual(self.breaches_of("echo x>>src/generated/x.ts"), 1)
+        self.assertEqual(self.breaches_of("echo x>src/generated/x.ts"), 1)
+
     def test_a_rule_about_reading_counts_a_shell_read(self):
         rec = self.add("Never read files in src/generated", kind="rule", paths=["src/generated/**"])
         self.after("Bash", {"command": "cat src/generated/x.ts"})
@@ -507,6 +513,27 @@ class ShellWriteTest(EnforceCase):
             ("truncate -s 0 log.txt", ["log.txt"]),
             ("sudo rm -rf dist", ["dist"]),
             ("tee -a one.txt two.txt < in.txt", ["one.txt", "two.txt"]),
+            # Quotes: a quoted > is text, not a redirection.
+            ('grep ">" src/generated/x.ts', []),
+            ("grep '>>' a.txt", []),
+            ("sed -n 's/>/x/p' a.txt", []),
+            ('echo "a > b" > c.txt', ["c.txt"]),
+            ('echo "$(date > not.txt)" > d.txt', ["d.txt"]),
+            ('sed -i "s/a/b/" "src/generated/x y.ts"', ["src/generated/x y.ts"]),
+            (r"echo a\>b.txt", []),
+            # A redirection glued to the words around it.
+            ("echo x>>file.txt", ["file.txt"]),
+            ("echo x>file.txt;echo y", ["file.txt"]),
+            ("x2>f.txt", ["f.txt"]),
+            ("make 2>err.log", ["err.log"]),
+            ("make &>all.log", ["all.log"]),
+            ("make >&both.log", ["both.log"]),
+            ("make >&2", []),
+            ("make 2>&1>out.log", ["out.log"]),
+            ("echo x >| forced.txt", ["forced.txt"]),
+            ("cat <<'EOF' >a.txt\n> b.txt\nEOF\necho done >> c.txt", ["a.txt", "c.txt"]),
+            ("cat <<-EOF > a.txt\n\tx > y.txt\n\tEOF", ["a.txt"]),
+            ("echo 'unclosed > x.txt", []),
         )
         for command, want in cases:
             with self.subTest(command):
