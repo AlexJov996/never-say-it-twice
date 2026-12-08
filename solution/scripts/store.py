@@ -485,6 +485,8 @@ def implied_tasks(rec):
         import enforce
         if not enforce.is_never_rule(rec):
             return []
+        if enforce.is_code_rule(rec):  # a rule about code: the folders and code words it names
+            return enforce.code_rule_words(rec)[:MAX_IMPLIED_TASKS]
     words = []
     for pattern in _command_patterns(rec):
         for word in pattern.split()[1:]:

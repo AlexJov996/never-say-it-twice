@@ -15,6 +15,8 @@ A never-rule with neither applies.tools nor applies.paths (as the Stop hook and 
 matched on the command its what names (implied_commands): "Never run git stash in this repo" is Bash `git stash`;
 else on the path it names, when that path is in the project (implied_paths): "Don't touch wiki/families" is an edit
 under wiki/families/. It is not made scoped for that, so it is still shown at every session start.
+A never-rule about the project's code (is_code_rule: "Never read `wiki/` with `fs` in a loader") is matched against
+no call at all: it only reminds.
 """
 import os
 import re
@@ -222,7 +224,7 @@ def named_commands(rec):
 def implied_commands(rec):
     """The commands a breach of this never-rule saved without applies is counted on (named_commands), and none
     for a rule with a condition (condition): "Never push to main without asking me" holds only sometimes, and the
-    plugin cannot tell when."""
+    plugin cannot tell when. A rule about code (is_code_rule) names no command, so it gives none either."""
     named = named_commands(rec)
     return [] if not named or condition(rec) else named
 
@@ -304,9 +306,10 @@ def implied_paths(rec, root=None):
     store.project_root()): a folder gives "<folder>/**", a file itself. So a sentence about a path elsewhere, or
     about no path at all ("Never run tests in parallel"), never matches a call. A rule that names a command is
     about that command (implied_commands), not about the places it mentions. A rule with a condition gives
-    nothing ("Never edit src/generated/ directly": see condition)."""
+    nothing ("Never edit src/generated/ directly": see condition), and so does a rule about code ("Never read
+    `wiki/` with `fs` in a loader": is_code_rule): Claude reading wiki/ breaks nothing."""
     found = _named_paths(rec, root)
-    return [] if not found or condition(rec, root) else found
+    return [] if not found or condition(rec, root) or is_code_rule(rec, root) else found
 
 
 def _named_paths(rec, root=None):
@@ -407,9 +410,89 @@ def _implied_match(rec, tool_name, tool_input, root=None):
     return any(scopes._command_match(p, command, root) for p in patterns)
 
 
+# Words that say a rule is about the project's code, not about Claude's own tool calls: "Never read `wiki/` with
+# `fs` in a loader" is about the app's loader, and Claude reading wiki/ breaks nothing.
+_CODE_WORDS = re.compile(r"(?<![\w-])(?:loader|component|hook|route|handler|middleware|server-side|client-side|"
+                         r"at\s+runtime|in\s+code|from\s+code|in\s+the\s+app|in\s+components|in\s+a\s+loop|"
+                         r"with\s+fs|via\s+fs|with\s+require|with\s+import|synchronously)(?![\w-])", re.I)
+# Where the words right after the forbidden part stop: the end of the sentence (_SENTENCE_END), or a reason
+# ("because the hook ...").
+_REASON = re.compile(r"(?<!\w)(?:because|since|as\s+it|as\s+they|so\s+that|jer|zato|weil|denn|porque|ya\s+que|"
+                     r"parce\s+qu|puisque)(?!\w)", re.I)
+# Task words too general to bring a rule back on: "in code", "in the app".
+_GENERAL_CODE_WORDS = frozenset(("code", "app"))
+
+
+def _code_text(rec):
+    """The forbidden part of a never-rule and the words right after it: from the negation to the end of its
+    sentence, a reason left out. None for a rule that forbids nothing."""
+    body = tidy.body_of(rec["what"])
+    negation = tidy._NEGATIVE_START.match(body)
+    if not negation:
+        return None
+    rest = body[negation.end():]
+    for pattern in (_SENTENCE_END, _REASON):
+        end = _outside_spans(pattern, rest)
+        if end:
+            rest = rest[:end.start()]
+    return rest
+
+
+def _code_spans(text, root):
+    """The backticked words of text that are neither a command nor a path: `fs`, `require`, `console.log`."""
+    found = []
+    for m in re.finditer(r"`([^`]*)`", text):
+        span = m.group(1).strip()
+        if not span or "/" in span or _GLOB_CHARS.search(span) or span.startswith(".") or span in KNOWN_FILENAMES:
+            continue
+        if _program(span.split()[0], False) or _project_glob(root, span):
+            continue
+        found.append(span)
+    return found
+
+
+def _code_words(text):
+    """The words of text, outside backticks and paths, that name a code mechanism (_CODE_WORDS)."""
+    plain = " ".join(w for w in re.sub(r"`[^`]*`", " ", text).split() if "/" not in w)
+    return [" ".join(m.group(0).split()) for m in _CODE_WORDS.finditer(plain)]
+
+
+def is_code_rule(rec, root=None):
+    """True for a never-rule about the project's code rather than Claude's own tool calls: its forbidden part or the
+    words right after it hold a backticked word that is neither a command nor a project path (`fs`, `require`,
+    `import`, `console.log`, `any`), or a word like loader, component, hook, route, handler, middleware,
+    server-side, at runtime, in code, in a loop, with fs, synchronously. A rule with applies.tools, or one that
+    names a command (named_commands, a condition or not: "Never push to main without asking me"), is about calls. A code rule is never matched against a call: it reminds, on prompts that name
+    its words (code_rule_words), and never counts a breach or blocks."""
+    if not is_never_rule(rec) or rec["applies"]["tools"] or named_commands(rec):
+        return False
+    text = _code_text(rec)
+    if not text:
+        return False
+    root = os.path.realpath(root or store.project_root())
+    return bool(_code_spans(text, root) or _code_words(text))
+
+
+def code_rule_words(rec, root=None):
+    """Task words for a code rule: the folders and files it names, then its code words ("wiki" and "loader" from
+    "Never read `wiki/` with `fs` in a loader."). Words under three letters and too general ones are left out."""
+    text = _code_text(rec) or ""
+    root = os.path.realpath(root or store.project_root())
+    words = [os.path.basename(glob[:-3] if glob.endswith("/**") else glob) for _, glob in path_words(text, root)]
+    words += _code_spans(text, root) + [w.split()[-1] for w in _code_words(text)]
+    found = []
+    for word in words:
+        word = word.lower()
+        if len(word) >= 3 and word not in _GENERAL_CODE_WORDS and word not in found:
+            found.append(word)
+    return found
+
+
 def action_matches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None):
     """root is the project, for implied_paths and the files a Bash call writes: by default store.project_root().
-    cwd is where a Bash call runs, for its relative paths."""
+    cwd is where a Bash call runs, for its relative paths. A rule about code (is_code_rule) matches no call."""
+    if is_code_rule(rec, root):
+        return False
     a = rec["applies"]
     if not (a["tools"] or a["paths"]):
         return (_implied_match(rec, tool_name, tool_input, root)
@@ -453,10 +536,12 @@ def breaches(hook_input):
 
 
 def blocking(hook_input):
-    """Before a call: the active records with enforce block that it matches."""
+    """Before a call: the active records with enforce block that it matches. A line imported from CLAUDE.md
+    (written.py) never denies a Read: reading is how Claude checks a rule, and blocking it hides the project."""
     root, tool_name, tool_input, rel_paths, cwd = _call(hook_input)
     return [r for r in store.load_records(root, status="active")
-            if r["enforce"] == "block" and action_matches(r, tool_name, tool_input, rel_paths, root, cwd)]
+            if r["enforce"] == "block" and not (tool_name == "Read" and r["id"].startswith(store.WRITTEN_PREFIX))
+            and action_matches(r, tool_name, tool_input, rel_paths, root, cwd)]
 
 
 def deny_reason(records):
@@ -519,6 +604,10 @@ def enforced_on(rec, root=None):
     "" for a rule that forbids nothing. root is the project, for implied_paths and package.json."""
     if not is_never_rule(rec):
         return ""
+    if is_code_rule(rec, root):
+        return ("note: this is a rule about code, not about the calls Claude makes: it comes back on prompts that name "
+                "its words (%s), and a breach is never counted or blocked."
+                % (", ".join(code_rule_words(rec, root)) or "none"))
     a = rec["applies"]
     if a["tools"] or a["paths"]:
         return "breaches are counted on: %s" % ", ".join(a["tools"] + a["paths"])

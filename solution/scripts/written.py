@@ -19,6 +19,9 @@ happens to its record later (superseded, unblocked, retired by hand). When the l
 record is retired with that reason. A line a record already states (tidy.relation "duplicate") imports nothing.
 The records keep applies empty: what they forbid is read from their what at each call, as for any never-rule saved
 without applies, and session_start.in_claude_md_lines leaves them out of the printout, as CLAUDE.md already says them.
+A line about the project's code (enforce.is_code_rule: "Never read `wiki/` with `fs` in a loader.") is imported as a
+reminder only: it comes back on prompts that name its words and never counts a breach. No imported line ever denies
+a Read (enforce.blocking).
 """
 import hashlib
 import os
@@ -213,8 +216,14 @@ def sync(root):
         rec = store.import_record(root, rec, "from " + where(line))
         active.append(rec)
         imported.append(line)
-    if imported:
+    reminders = [l for l in imported if enforce.is_code_rule(_probe(l.body), root)]
+    enforced = [l for l in imported if l not in reminders]
+    if enforced:
         notices.append("Now enforced: %s (%s). The plugin counts each breach, and blocks from the second one."
-                       % ("; ".join('%s "%s"' % (where(l), store._one_line(l.body, 60)) for l in imported),
+                       % ("; ".join('%s "%s"' % (where(l), store._one_line(l.body, 60)) for l in enforced),
                           "never-lines written by hand"))
+    if reminders:
+        notices.append("Imported as a reminder: %s (a rule about code: it comes back on prompts that name its words, "
+                       "and is never counted or blocked)."
+                       % "; ".join('%s "%s"' % (where(l), store._one_line(l.body, 60)) for l in reminders))
     return notices + skipped_notices(root, left_out, told_now)

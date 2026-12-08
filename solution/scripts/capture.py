@@ -1,9 +1,10 @@
 """Keep secret files out of what the plugin captures.
 
 When a prompt holds something to remember, the plugin asks Claude to save it (UserPromptSubmit). From then until the
-turn ends, Claude is on the plugin's capture path: a Read of a file that holds secrets (.env*, *.pem, credentials*,
-.netrc) is refused, so no secret can slip from that file into a record. The mark is a file per session in
-.claude/memory/.capture/ (git-ignored); it is cleared when the turn ends (Stop) or by a prompt with nothing to save.
+turn ends, Claude is on the plugin's capture path: a Read of a file that holds secrets (.env, .env.*, .envrc, *.pem,
+credentials*, .netrc; not a template such as .env.example) is refused, so no secret can slip from that file into a
+record. The mark is a file per session in .claude/memory/.capture/ (git-ignored); it is cleared when the turn ends
+(Stop) or by a prompt with nothing to save.
 
 Python 3.9+, standard library only.
 """
@@ -13,9 +14,12 @@ import re
 import time
 
 import decisions
+import scrub
 import store
 
-SECRET_FILES = (".env*", "*.pem", "credentials*", ".netrc")
+# The templates that hold no real values (.env.example, credentials.example.json, .env.dist) are left out: see
+# scrub.TEMPLATE_NAME.
+SECRET_FILES = (".env", ".env.*", ".envrc", "*.pem", "credentials*", ".netrc")
 MAX_AGE = 2 * 3600  # a mark left by a turn that never reached Stop stops counting after two hours
 REMEMBER_WORDS = re.compile(r"(?:^|\W)(?:remember|memori[sz]e|note (?:that|this|down)|keep in mind|from now on|"
                             r"don'?t forget|write (?:that|this) down|save (?:that|this)|"
@@ -27,7 +31,8 @@ REMEMBER_WORDS = re.compile(r"(?:^|\W)(?:remember|memori[sz]e|note (?:that|this|
 
 def is_secret_file(path):
     name = os.path.basename(str(path or "").replace("\\", "/").rstrip("/"))
-    return bool(name) and any(fnmatch.fnmatchcase(name, p) for p in SECRET_FILES)
+    return (bool(name) and any(fnmatch.fnmatchcase(name, p) for p in SECRET_FILES)
+            and not scrub.TEMPLATE_NAME.search(name))
 
 
 def wants_capture(prompt):
