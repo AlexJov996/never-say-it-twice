@@ -437,7 +437,10 @@ def missing(refs, project, skip=()):
     ignored = project.ignored([r.value for r in gone_paths])
     for ref in gone_paths:
         if ref.value not in ignored and project.existed(ref.value):
-            near = difflib.get_close_matches(ref.value, project.files(), n=1, cutoff=0.75)
+            # git knows a rename ("git mv a b"); a similar name is only a guess
+            near = [renamed_to(ref, project)]
+            if not near[0]:
+                near = difflib.get_close_matches(ref.value, project.files(), n=1, cutoff=0.75)
             hint = " (maybe %s?)" % near[0] if near else ""
             out.append((ref, "%s is no longer there%s" % (ref.value, hint)))
     commands = [r for r in refs if r.kind == "command" and r.value not in skip and shutil.which(r.value) is None
@@ -492,6 +495,8 @@ def renamed_to(ref, project):
         value = ref.value.rstrip("/")
         status = conditions.git(root, "status", "--porcelain", "-M") or ""
         pairs = [line[3:].split(" -> ", 1) for line in status.splitlines() if line[:1] == "R" and " -> " in line]
+        last = conditions.git(root, "diff", "--name-status", "-M", "HEAD~1..HEAD") or ""
+        pairs += [line.split("\t")[1:3] for line in last.splitlines() if line.startswith("R")]
         commit = conditions.git(root, "log", "-1", "--format=%H", "--diff-filter=D", "--", value)
         if commit and commit.strip():
             shown = conditions.git(root, "show", "-M", "--name-status", "--format=", commit.strip()) or ""

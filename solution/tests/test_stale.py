@@ -96,6 +96,18 @@ class MissingTest(unittest.TestCase):
         self.assertCountEqual(self.gone("Old code is in src/legacy; deploy with `scripts/deploy.sh`"),
                          ["src/legacy is no longer there", "scripts/deploy.sh is no longer there"])
 
+    def test_a_renamed_path_names_what_git_renamed_it_to(self):
+        commit(self.root, "docs/superpowers/stabla-uputstvo.md", "# Uputstvo\n\nKako se crta stablo porodice.\n")
+        commit(self.root, "docs/superpowers/stabla-milic-uputstvo.md", "# Milić\n\nStablo porodice Milić.\n")
+        git(self.root, "mv", "docs/superpowers/stabla-uputstvo.md", "docs/superpowers/brief.md")
+        git(self.root, "commit", "-q", "-m", "rename")
+        line = "Read `docs/superpowers/stabla-uputstvo.md` first"
+        self.assertEqual(self.gone(line), ["docs/superpowers/stabla-uputstvo.md is no longer there (maybe "
+                                           "docs/superpowers/brief.md?)"])
+        git(self.root, "mv", "docs/superpowers/brief.md", "docs/superpowers/kratko.md")  # not committed yet
+        self.assertEqual(self.gone("Read `docs/superpowers/brief.md` first"), [
+            "docs/superpowers/brief.md is no longer there (maybe docs/superpowers/kratko.md?)"])
+
     def test_a_path_that_never_existed_is_not_stale(self):
         # a rule for a folder that is still to be made
         self.assertEqual(self.gone("New endpoints go in `src/api/v2/`"), [])

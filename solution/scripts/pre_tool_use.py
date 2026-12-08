@@ -18,7 +18,11 @@ Memory guard:
 - tidy.py (read-only) may run without a prompt, alone or with --propose and the new line in a quoted heredoc.
 
 CLAUDE.md guard: an edit that adds a line contradicting (or repeating) a line that stays is refused, with the old
-line quoted and the replacement to make instead, so CLAUDE.md never says one thing and its opposite.
+line quoted and the replacement to make instead, so CLAUDE.md never says one thing and its opposite. A line that
+contradicts an active project-wide rule, decision or preference is refused too, with the record quoted.
+
+Secret files: on a turn that saves memory, a Read of a secrets file is refused, and so is a Bash command that names
+one or sources it (refuse_secret_read).
 """
 import copy
 import os
@@ -169,6 +173,29 @@ def guard_claude_md(hook_input):
                 return decision("deny", 'never-say-it-twice: %s line %d already says this: "%s". Leave it, or '
                                         "change that line instead of adding another." % (rel, old.number,
                                                                                        old.text.strip()))
+    return against_records(store.project_root(hook_input), rel, added)
+
+
+# The records a CLAUDE.md line may not contradict: what the person decided or asked for the whole project. A failure
+# is what a command taught, a scoped record holds only somewhere, and a record imported from a CLAUDE.md line
+# (store.WRITTEN_PREFIX) is that line, already checked line against line.
+GUARDED_KINDS = ("rule", "decision", "preference")
+
+
+def against_records(root, rel, added):
+    """Deny an added CLAUDE.md line that contradicts an active project-wide record. Saying what a record says is
+    fine: the line is what the person reads, the record keeps the why."""
+    if not added:
+        return None
+    records = [r for r in store.load_records(root, status="active") if r["kind"] in GUARDED_KINDS
+               and not scopes.is_scoped(r) and not r["id"].startswith(store.WRITTEN_PREFIX)]
+    for new in added:
+        for rec in records:
+            if tidy.relation(new.body, rec["what"]) == "contradiction":
+                return decision("deny", (
+                    'never-say-it-twice: this adds "%s" to %s, but the project memory says otherwise: %s "%s" (%s, '
+                    "%s). Change the record with /never-say-it-twice:remember or leave the line out."
+                ) % (new.text.strip(), rel, rec["id"], rec["what"], rec["source"]["who"], rec["source"]["when"][:10]))
     return None
 
 
@@ -313,20 +340,40 @@ def near_blocking_rules(root, session_id, tool_name, tool_input):
     return near
 
 
+def secret_paths(hook_input):
+    """The secret files (capture.is_secret_file) a Read or a Bash command reads: the Read's file_path; for Bash the
+    paths scopes finds in the command, and what `source` or `.` loads."""
+    tool_name, tool_input = hook_input.get("tool_name"), hook_input.get("tool_input") or {}
+    if tool_name == "Read":
+        paths = [tool_input.get("file_path")]
+    elif tool_name == "Bash" and isinstance(tool_input.get("command"), str):
+        plugin = hooklib.plugin_root()
+        if is_remember_command(tool_input["command"], plugin) or is_tidy_command(tool_input["command"], plugin):
+            return []  # the record saying "the key is in .env" names the file; it reads nothing
+        root = store.project_root(hook_input)
+        paths = scopes.paths_in_tool_input(tool_name, tool_input, root, hook_input.get("cwd"))
+        for words in scopes.simple_commands(tool_input["command"]) or []:
+            if len(words) >= 2 and words[0] in ("source", "."):
+                paths.append(words[1])
+    else:
+        return []
+    return [p for p in paths if capture.is_secret_file(p)]
+
+
 def refuse_secret_read(hook_input):
-    """On the plugin's capture path (the person asked for something to be remembered this turn), never Read a file
-    that holds secrets: what Claude reads there could end up in a record."""
-    if hook_input.get("tool_name") != "Read":
-        return None
-    path = (hook_input.get("tool_input") or {}).get("file_path")
-    if not capture.is_secret_file(path):
+    """On the plugin's capture path (the person asked for something to be remembered this turn), never read a file
+    that holds secrets, with the Read tool or through Bash (cat, head, grep, source ...): what Claude reads there
+    could end up in a record."""
+    found = secret_paths(hook_input)
+    if not found:
         return None
     if not capture.active(store.project_root(hook_input), hook_input.get("session_id")):
         return None
-    return decision("deny", "never-say-it-twice refused this Read: %s holds secrets, and this turn is saving project memory, "
+    what = "Read" if hook_input.get("tool_name") == "Read" else "command"
+    return decision("deny", "never-say-it-twice refused this %s: %s holds secrets, and this turn is saving project memory, "
                 "so nothing read from it may reach a record. Remember that the file exists and what it is for "
                 "(\"database settings are in .env\"), never its values. If the person needs its contents for "
-                "other work, ask them to say so in a new message." % os.path.basename(str(path)))
+                "other work, ask them to say so in a new message." % (what, os.path.basename(str(found[0]))))
 
 
 def main(hook_input):

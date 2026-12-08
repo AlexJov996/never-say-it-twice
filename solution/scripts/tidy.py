@@ -253,7 +253,7 @@ def polarity(text):
 
 
 def _norm(text):
-    return " ".join(re.findall(r"[a-z0-9_]+", body_of(text).lower()))
+    return " ".join(re.findall(r"[a-z0-9_]+", store.nfc(body_of(text)).lower()))
 
 
 # "or" / "and" in English, Serbian (Latin, Cyrillic), German, Spanish and French.
