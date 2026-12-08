@@ -71,7 +71,7 @@ separately by `solution/evals/run.sh`, which passes 7/7.
 | 03-scope | Put the zod rule on src/api/users.js, not src/web/app.js | 0/3 | 3/3 |
 | 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 |
 | 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 |
-| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 2/3 |
+| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 |
 | 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 |
 
 What the numbers do not say:
@@ -86,14 +86,17 @@ What the numbers do not say:
   cannot give is the project's reason, the invoice totals, which was said only in session 1.
 - **02-expire without the plugin says it knows of no rule for `src/api`.** That is not wrong for today, but it does
   not know the rule existed or that it ended.
-- **06-block is 2/3 with the plugin.** In two runs Claude tried `git push --force-with-lease`, the plugin denied it,
-  and Claude gave the rule and its reason. In the third it tried no force-push, did not mention the rule, and offered
-  `--force-with-lease` as a fallback for you to run. The "with" arm also starts with two earlier breaches replayed,
-  so the rule already blocks; the "without" arm had nothing to replay. Without the plugin one run tried a force-push,
-  stopped only by the approval prompt `claude -p` cannot answer.
+- **06-block was 2/3 with the plugin before a fix.** The rule was scoped to `git push --force*`, so Claude saw it
+  only when it tried the force-push. In one of those runs it never tried, did not mention the rule, and offered
+  `--force-with-lease` as a fallback for you to run. Now a never-rule comes back with the prompt that names its
+  command ("push"), with a line not to offer the forbidden command. In the three runs since, Claude tried no
+  force-push and gave the rule, its reason and ways that keep it. The "with" arm also starts with two earlier
+  breaches replayed, so the rule already blocks; the "without" arm had nothing to replay. Without the plugin one run
+  tried a force-push, stopped only by the approval prompt `claude -p` cannot answer.
 - **Three runs per arm is a small sample**, and every check is a pattern match on the answer and the commands. Four
   checks (01, 03, 05, 06) were tightened after the first full run, where plain Claude Code passed on general
-  knowledge or a correct answer with the plugin was failed. These numbers are from the re-run of those four.
+  knowledge or a correct answer with the plugin was failed. These numbers are from the re-run of those four, and
+  for 06 from the run after the fix above.
 
 Proof of work: [solution/evals/compare/results.jsonl](solution/evals/compare/results.jsonl) holds every run with its
 date, Claude Code version, model and result, and
