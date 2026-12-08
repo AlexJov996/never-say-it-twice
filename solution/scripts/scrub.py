@@ -54,33 +54,57 @@ _SECRET_NAME = (r"(?:(?i:[a-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?k
 _SECRET_NAME_ONLY = re.compile(_SECRET_NAME)
 _KEY_VALUE = re.compile(r"""(?<![A-Za-z0-9_])(""" + _SECRET_NAME + r"""["']?\s*[=:]\s*)""" + _VALUE)
 
-# A line that looks like it came from a .env file: NAME=value, maybe after "export".
+# A line that looks like it came from a .env file: NAME=value, maybe after "export". Its value goes, unless it is
+# a slug, a host, a path or a version (_is_address).
 _ENV_LINE = re.compile(r"^([ \t]*(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*)(?=\S)(.+)$", re.M)
 
 # export NAME=value anywhere in a line (a shell line quoted in a sentence).
 _EXPORT = re.compile(r"(?<![A-Za-z0-9_])(export[ \t]+[A-Za-z_][A-Za-z0-9_]*=)" + _VALUE)
 
 
-# A line holding "=" followed by a long value of mixed letters and digits (more than 16 characters): whatever its
-# name, that is most likely a key or token, so the whole line goes. A line that starts with a field name
-# ("what: ...", "- said: ...") keeps the name, so a record stays readable; the rest of the line goes.
-_LONG_VALUE = re.compile(r"""=[ \t]*["']?(?=[A-Za-z0-9+/_.~-]*[A-Za-z])(?=[A-Za-z0-9+/_.~-]*[0-9])[A-Za-z0-9+/_.~-]{17,}""")
-_FIELD_PREFIX = re.compile(r"^([ \t]*(?:- )?[A-Za-z_][A-Za-z0-9_.-]*:[ \t])")
+# "=" followed by a long value of mixed letters and digits (more than 16 characters): whatever its name, that is
+# most likely a key or token, so the value goes and the line around it stays ("... comes from SITE=[removed]").
+# "/" and "." are no value characters here, so a repository slug, a host, a path or a version is never a secret by
+# its shape (example-org/village-site-2026, api.example.org, v2.0.1-beta).
+_LONG_VALUE = re.compile(r"""(=[ \t]*["']?)(?=[A-Za-z0-9+_~-]*[A-Za-z])(?=[A-Za-z0-9+_~-]*[0-9])[A-Za-z0-9+_~-]{17,}"""
+                         r"""[^\s"'\\,;&)}\]<>]*""")
 
 
-def _drop_long_value_lines(text):
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        if _LONG_VALUE.search(line):
-            m = _FIELD_PREFIX.match(line)
-            lines[i] = (m.group(1) if m else "") + REMOVED
-    return "\n".join(lines)
+def _drop_long_values(text):
+    return _LONG_VALUE.sub(lambda m: m.group(1) + REMOVED, text)
+
+
+# A value that is a slug, a host, a path or a version: words joined by "/" or ".", no ":" (so never a URL, which can
+# hold a password), and no piece that looks like a key. A .env-style line keeps such a value.
+_ADDRESS = re.compile(r"(?:\.{0,2}/)?[A-Za-z0-9_~+-]+(?:[./][A-Za-z0-9_~+-]+)+/?")
+_KEY_LIKE = re.compile(r"^(?=.*[A-Za-z])(?=.*[0-9]).{17,}$")
+
+
+def _is_address(value):
+    return bool(_ADDRESS.fullmatch(value)) and not any(_KEY_LIKE.match(p) for p in re.split(r"[./_~+-]", value))
+
+
+def _env_line(m):
+    return m.group(0) if _is_address(m.group(2)) else m.group(1) + REMOVED
 
 
 # Values from the project's .env files: a value whose name says it is a secret (DB_PASSWORD=s3cret), or that
-# looks random, is removed wherever it appears, also in plain words ("the password is s3cret").
-_ENV_FILES = (".env", ".env.local", ".env.development", ".env.production", ".env.test", ".env.staging")
+# looks random, is removed wherever it appears, also in plain words ("the password is s3cret"). Every file in the
+# project root named .env or .env.<anything> is read (.env.dev, .env.ci.local, ...), except the templates that hold
+# no real values: a name with .example, .sample, .template or .dist in it.
+TEMPLATE_NAME = re.compile(r"\.(?:example|sample|template|dist)(?:\.|$)")
 _ENV_ASSIGN = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*?)[ \t]*$")
+
+
+def env_files(root):
+    """The names of root's .env and .env.* files, templates left out."""
+    import os
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [n for n in names if (n == ".env" or n.startswith(".env.")) and not TEMPLATE_NAME.search(n)
+            and os.path.isfile(os.path.join(root, n))]
 
 
 def env_secrets(root):
@@ -89,7 +113,7 @@ def env_secrets(root):
     found = []
     if not root:
         return found
-    for name in _ENV_FILES:
+    for name in env_files(root):
         path = os.path.join(root, name)
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -118,13 +142,13 @@ def scrub(text, secrets=()):
         if value and value != REMOVED:
             text = text.replace(value, REMOVED)
     text = _PRIVATE_KEY.sub(REMOVED, text)
-    text = _drop_long_value_lines(text)
+    text = _drop_long_values(text)
     text = _URL_CREDENTIALS.sub(lambda m: m.group(1) + REMOVED + "@", text)
     text = _TOKENS.sub(REMOVED, text)
     text = _BEARER.sub(lambda m: m.group(1) + REMOVED, text)
     text = _AUTHORIZATION.sub(lambda m: m.group(1) + REMOVED, text)
     text = _CLI_FLAG.sub(lambda m: m.group(1) + REMOVED, text)
     text = _KEY_VALUE.sub(lambda m: m.group(1) + REMOVED, text)
-    text = _ENV_LINE.sub(lambda m: m.group(1) + REMOVED, text)
+    text = _ENV_LINE.sub(_env_line, text)
     text = _EXPORT.sub(lambda m: m.group(1) + REMOVED, text)
     return text

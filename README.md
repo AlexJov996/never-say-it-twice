@@ -199,16 +199,24 @@ This plugin makes no network calls. Its scripts use only the Python standard lib
 ## Secrets
 
 No secrets are kept. Every write to the store goes through `scrub()`, which replaces with `[removed]` API keys and
-tokens, private keys, passwords in URLs, `Bearer` tokens, `KEY=` / `TOKEN=` / `PASSWORD=` values, `.env`-style
-lines, any line with `=` followed by more than 16 mixed letters and digits, and the secret values from the
-project's `.env` files wherever they appear. While a turn is saving memory, a Read of `.env*`, `*.pem`,
-`credentials*` or `.netrc` is refused. [solution/tests/e2e_secrets.sh](solution/tests/e2e_secrets.sh) runs a real
+tokens, private keys, passwords in URLs, `Bearer` tokens, `KEY=` / `TOKEN=` / `PASSWORD=` values, the values of
+`.env`-style lines, any value after `=` of more than 16 mixed letters and digits, and the secret values from the
+project's `.env` files wherever they appear. Only the value goes, so the record stays readable ("the host comes from
+`NEXT_PUBLIC_SITE=[removed]`"). A repository slug, a host, a path or a version (`example-org/village-site-2026`,
+`api.example.org`, `2.0.1-beta.3`) is no secret by its shape and is kept, unless its name says secret. The files
+scanned for values are every `.env` and `.env.*` in the project root (`.env.dev`, `.env.ci.local`, ...), except
+templates: a name with `.example`, `.sample`, `.template` or `.dist` in it. While a turn is saving memory, a Read of
+`.env`, `.env.*`, `.envrc`, `*.pem`, `credentials*` or `.netrc` is refused, templates again excepted. See
+[docs/behaviour.md](docs/behaviour.md#no-secrets). [solution/tests/e2e_secrets.sh](solution/tests/e2e_secrets.sh) runs a real
 session that plants an API key, a GitHub token and a `.env` password, then greps everything the plugin keeps
 (`.claude/memory`, `.claude/rules`, `CLAUDE.md` and the plugin's own files) for each value, and fails if any is there.
 
 ## Known limits
 
 - A "never" line you wrote by hand with a qualifier ("without asking", "on prod") is not enforced; the session start says so.
+- A rule about code ("Never read `wiki/` with `fs` in a loader") is a reminder only: it never counts a breach or blocks.
+- A "never" line from CLAUDE.md never blocks a Read; once blocking, it still blocks a shell command that reads there (`cat`).
+- A long value whose first 17 characters are broken by "/" or "." is removed only by its name, a `.env` file or a known token shape.
 - A shell write the plugin cannot read (through `cd`, a formatter's `--write`, a script) does not count as touching a path.
 - A correction counts as a breach only with someone to blame ("you did it again"); "again, please" is a request.
 - A printed exit code is read only in the common shapes: `EXIT: 1`, `exit code 2`, `rc=1`, a bare `$?`.

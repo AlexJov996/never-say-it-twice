@@ -117,7 +117,7 @@ def corrected_rule(root, prompt):
     words = store.topic_words(prompt) - _CUE_WORDS
     scored = []
     for rec in store.load_records(root, status="active"):
-        if enforce.is_never_rule(rec):
+        if enforce.is_never_rule(rec) and not enforce.is_code_rule(rec, root):  # a rule about code counts nothing
             shared = len(store.topic_words(rec["what"]) & words)
             if shared:
                 scored.append((shared, rec))

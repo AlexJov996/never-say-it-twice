@@ -429,6 +429,62 @@ class ImpliedPathTest(unittest.TestCase):
         self.assertEqual(enforce.enforced_on(rec), "breaches are counted on: public/photos/** (from its what)")
 
 
+
+class CodeRuleTest(unittest.TestCase):
+    """A never-rule about code ("Never read `wiki/` with `fs` in a loader.") is about the project's code, not about
+    Claude's own tool calls: it is never matched against a call."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-code-"))
+        for folder in ("wiki/families", "src/routes", "src/generated"):
+            os.makedirs(os.path.join(self.root, folder))
+        with open(os.path.join(self.root, "wiki", "x.md"), "w") as f:
+            f.write("# x\n")
+        env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_a_backticked_word_that_is_no_command_and_no_path(self):
+        for what in ("Never read `wiki/` with `fs` in a loader.", "Never `require` files under wiki/",
+                     "Don't `import` from src/generated", "No `console.log` in src/routes",
+                     "Never use `any` for wiki/ types"):
+            with self.subTest(what=what):
+                self.assertTrue(enforce.is_code_rule(store.new_record("rule", what), self.root))
+
+    def test_the_words_that_name_a_code_mechanism(self):
+        for words in ("in a loader", "in a component", "in a hook", "in the route", "in a handler", "in middleware",
+                      "server-side", "client-side", "at runtime", "in code", "from code", "in the app",
+                      "in components", "in a loop", "with fs", "via fs", "with require", "with import",
+                      "synchronously"):
+            what = "Never read wiki/families %s" % words
+            with self.subTest(what=what):
+                self.assertTrue(enforce.is_code_rule(store.new_record("rule", what), self.root))
+
+    def test_a_rule_about_claudes_own_calls_is_no_code_rule(self):
+        for what in ("Never read wiki/ directly", "Never delete anything under wiki/families",
+                     "Don't edit `src/generated/`", "Never edit anything in src/routes",
+                     "Never run `npm install` because the hook breaks it", "Never run `npm install` in the app folder",
+                     "Never git push --force", "Use `fs` in loaders"):
+            with self.subTest(what=what):
+                self.assertFalse(enforce.is_code_rule(store.new_record("rule", what), self.root))
+
+    def test_a_code_rule_matches_no_call(self):
+        rec = store.new_record("rule", "Never read `wiki/` with `fs` in a loader.")
+        page = os.path.join(self.root, "wiki", "x.md")
+        for tool in ("Read", "Edit", "Write"):
+            with self.subTest(tool=tool):
+                self.assertFalse(enforce.action_matches(rec, tool, {"file_path": page}, ["wiki/x.md"], self.root))
+        self.assertFalse(enforce.action_matches(rec, "Bash", {"command": "cat wiki/x.md > wiki/y.md"}, ["wiki/x.md"],
+                                                self.root))
+        self.assertIn("rule about code", enforce.enforced_on(rec, self.root))
+
+    def test_a_code_rule_comes_back_on_its_words(self):
+        rec = store.new_record("rule", "Never read `wiki/` with `fs` in a loader.")
+        self.assertEqual(store.implied_tasks(rec), ["wiki", "loader"])
+
 GENERATED = "Never edit anything under src/generated"
 
 

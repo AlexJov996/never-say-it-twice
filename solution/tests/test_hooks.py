@@ -298,6 +298,79 @@ class QualifiedNeverLineTest(WrittenCase):
         self.assertIn("holds only sometimes", out)
         self.assertNotIn("is not enforced by the plugin", out)
 
+CODE_LINE = "- Never read `wiki/` with `fs` in a loader."
+
+
+class CodeRuleLineTest(WrittenCase):
+    """A CLAUDE.md line about code is imported as a reminder: Claude's Reads of the folder it names are no breach."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("CLAUDE.md", "# Project\n\n%s\n" % CODE_LINE)
+        self.page = self.write("wiki/x.md", "# x\n")
+
+    def code_record(self):
+        return next(r for r in store.load_records(self.root) if r["source"]["said"] == CODE_LINE)
+
+    def test_it_is_imported_as_a_reminder(self):
+        out = self.start()
+        self.assertNotIn("Now enforced", out)
+        self.assertIn('Imported as a reminder: CLAUDE.md line 3 "Never read `wiki/` with `fs` in a loader" (a rule '
+                      "about code", out)
+        rec = self.code_record()
+        self.assertEqual((rec["status"], rec["enforce"], rec["breaches"]), ("active", "remind", 0))
+
+    def test_reading_the_folder_is_no_breach_and_never_denied(self):
+        self.start()
+        log_before = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        for _ in range(3):
+            self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Read", {"file_path": self.page}), {})
+            self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Read", {"file_path": self.page})
+                                .get("permissionDecision"), "deny")
+        self.assertEqual(self.code_record()["breaches"], 0)
+        log = read(os.path.join(store.memory_dir(self.root), "log.md"))
+        self.assertEqual(log, log_before)
+        self.assertNotIn("breach", log)
+
+    def test_it_comes_back_on_a_prompt_that_names_its_words(self):
+        self.start()
+        out = self.hook("prompt_submit.py", {"hook_event_name": "UserPromptSubmit",
+                                             "prompt": "Add a loader for the wiki pages"})
+        self.assertIn("Never read `wiki/` with `fs` in a loader.", out)
+
+    def test_directly_still_leaves_the_line_out(self):
+        self.write("CLAUDE.md", "# Project\n\n- Never read wiki/ directly\n")
+        out = self.start()
+        self.assertNotIn("Now enforced", out)
+        self.assertFalse(store.load_records(self.root))
+        self.assertEqual(self.call("post_tool_use.py", "PostToolUse", "Read", {"file_path": self.page}), {})
+
+    def test_a_line_about_deleting_still_counts_and_blocks(self):
+        self.write("CLAUDE.md", "# Project\n\n- Never delete anything under wiki/families\n")
+        family = self.write("wiki/families/a.md", "# a\n")
+        self.assertIn("Now enforced", self.start())
+        edit = {"file_path": family, "old_string": "a", "new_string": "b"}
+        self.assertIn("Breach 1 of 2", self.call("post_tool_use.py", "PostToolUse", "Edit", edit)["additionalContext"])
+        rm = {"command": "rm wiki/families/a.md"}
+        self.assertIn("blocks", self.call("post_tool_use.py", "PostToolUse", "Bash", rm)
+                      ["additionalContext"])
+        self.assertEqual(self.call("pre_tool_use.py", "PreToolUse", "Edit", edit)["permissionDecision"], "deny")
+        self.assertEqual(self.call("pre_tool_use.py", "PreToolUse", "Bash", rm)["permissionDecision"], "deny")
+        write = {"file_path": family, "content": "x"}
+        self.assertEqual(self.call("pre_tool_use.py", "PreToolUse", "Write", write)["permissionDecision"], "deny")
+
+    def test_an_imported_line_never_denies_a_read(self):
+        self.write("CLAUDE.md", "# Project\n\n- Never open anything under wiki/families\n")
+        family = self.write("wiki/families/a.md", "# a\n")
+        self.start()
+        rec = next(r for r in store.load_records(self.root) if r["id"].startswith(store.WRITTEN_PREFIX))
+        store.update_field(self.root, rec["id"], "enforce", "block")
+        self.assertNotEqual(self.call("pre_tool_use.py", "PreToolUse", "Read", {"file_path": family})
+                            .get("permissionDecision"), "deny")
+        edit = {"file_path": family, "old_string": "a", "new_string": "b"}
+        self.assertEqual(self.call("pre_tool_use.py", "PreToolUse", "Edit", edit)["permissionDecision"], "deny")
+
+
 class PromptSubmitTest(HookCase):
     def test_says_a_decision_in_another_language_is_a_decision(self):
         out = self.hook("prompt_submit.py", {"prompt": SERBIAN})

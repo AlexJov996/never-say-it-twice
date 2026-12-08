@@ -116,3 +116,47 @@ knows are words like without, unless, until, outside, except, only, before, afte
 main, and "directly" for a path, plus the same words in Serbian, German, Spanish and French. "In this repo" or
 "here" is no qualifier. The first session start that sees such a line says once that it is not enforced. A record
 imported from that line by an earlier version is retired with that reason.
+
+A rule about the project's code is not about Claude's own calls, so it never counts a breach and never blocks.
+"Never read `wiki/` with `fs` in a loader." forbids the app's loader from reading wiki/ with `fs`; Claude reading a
+wiki page to check that rule breaks nothing. A never-rule is a rule about code when its forbidden part, or the words
+right after it up to the end of the sentence (a reason after "because" left out), hold a backticked word that is
+neither a command nor a path in the project (`fs`, `require`, `import`, `console.log`, `any`), or one of the words
+loader, component, hook, route, handler, middleware, server-side, client-side, at runtime, in code, from code, in the
+app, in components, in a loop, with fs, via fs, with require, with import, synchronously. A rule that names a command
+("Never run `npm install` in the app folder") stays a rule about that command. A rule about code keeps enforce
+`remind`: it comes back on a prompt that names its folders or code words ("add a loader for the wiki" brings the
+wiki rule back), and `remember` says it is one. A line like that in CLAUDE.md is imported as a reminder, and the
+session start says so instead of "Now enforced". "Never delete anything under wiki/families" is still enforced
+against `rm`, Edit and Write.
+
+A Read is never denied by a line imported from CLAUDE.md. Reading is how Claude checks a rule, and blocking it would
+hide the project. Such a line can still remind on a Read and count it, and its block still holds for edits, writes
+and shell commands.
+
+## No secrets
+
+Everything the plugin writes goes through `scrub()`. It replaces with `[removed]`:
+
+- the tokens recognisable on their own: API keys, GitHub, npm, Slack, Stripe, Google and GitLab tokens, AWS key ids,
+  JWTs, and `Bearer` tokens;
+- private key blocks, whole;
+- the user and password before the `@` in a URL (`postgres://[removed]@db.example.org:5432/app`);
+- the value after a name that says it is secret (`TOKEN=`, `SECRET=`, `API_KEY=`, `PASSWORD=`, `PWD`,
+  `credentials`, `"client_secret": ...`, `--password=`), and after `Authorization:`;
+- the value of a `.env`-style line (`NAME=value` at the start of a line, or `export NAME=value` anywhere);
+- a value after `=` of more than 16 letters and digits mixed (`NEXT_PUBLIC_SITE=villagesite2026production`), whatever
+  its name;
+- the secret values from the project's `.env` files wherever they appear, also in plain words.
+
+Only the value goes: "From now on the host comes from NEXT_PUBLIC_SITE=villagesite2026production" is saved as "From
+now on the host comes from NEXT_PUBLIC_SITE=[removed]", and the decision stays readable. A repository slug, a host
+name, a path or a version is no secret by its shape: `GITHUB_REPO=example-org/village-site-2026`,
+`API_HOST=api.example.org` and `VERSION=2.0.1-beta.3` are kept, because "/" and "." break a value into words. They
+still go when the name says secret (`API_KEY=api.example.org`) or when the value has a ":" (a URL can hold a password).
+
+The `.env` files read for values are every file in the project root named `.env` or `.env.<anything>` (`.env.dev`,
+`.env.ci.local`, `.env.preview`), except templates that hold no real values: a name with `.example`, `.sample`,
+`.template` or `.dist` in it. While a turn is saving memory, a Read of `.env`, `.env.*`, `.envrc`, `*.pem`,
+`credentials*` or `.netrc` is refused, again except templates: `.env.example` and `credentials.example.json` can be
+read.

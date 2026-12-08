@@ -47,6 +47,7 @@ SECRETS = {
                          _PLAIN + "x10y"),
     ".env export line": ("export SESSION_SIGNING=" + _PLAIN + "x11y", _PLAIN + "x11y"),
     "export in a sentence": ("first run export SIGNING_SALT=" + _PLAIN + "x12y then start", _PLAIN + "x12y"),
+    "long value in a sentence": ("the host comes from SITE_ID=" + _PLAIN + "x13y from now on", _PLAIN + "x13y"),
 }
 
 # The patterns ./check greps for before hand-in (same regexes, Python syntax).
