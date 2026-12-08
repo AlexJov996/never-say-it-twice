@@ -454,20 +454,38 @@ _TASK_FILLER = {"run", "exec", "run-script", "x", "--"}
 MAX_IMPLIED_TASKS = 6
 
 
-def implied_tasks(rec):
-    """Task words for a failure record scoped only to Bash commands: the subcommand and argument words of its
-    patterns ("Bash:git log main*" gives log and main), the words the plugin's own failure records carry. With
-    them the record comes back with a prompt that names them ("the last commits on the main branch"), before the
-    command is tried again, not only as the failing command runs. [] for any other record."""
-    a = rec.get("applies") or {}
-    if rec.get("kind") != "failure" or a.get("tasks") or a.get("paths"):
-        return []
-    words = []
-    for pattern in a.get("tools") or []:
+def _command_patterns(rec):
+    """The command patterns a record is about: its Bash patterns in applies.tools ("Bash:git log main*" is
+    "git log main*"), or, for a never-rule saved without applies, the commands its what names
+    (enforce.implied_commands: "Never run git stash in this repo" is "git stash")."""
+    patterns = []
+    for pattern in (rec.get("applies") or {}).get("tools") or []:
         name, sep, rest = pattern.partition(":")
-        if name.strip().lower() != "bash" or not sep:
-            continue
-        for word in rest.split()[1:]:
+        if name.strip().lower() == "bash" and sep:
+            patterns.append(rest)
+    if patterns or rec.get("kind") == "failure":
+        return patterns
+    import enforce  # enforce imports store: imported here, when it is needed
+    return enforce.implied_commands(rec)
+
+
+def implied_tasks(rec):
+    """Task words for a record about a command: the subcommand and argument words of its patterns, never the
+    program, an option or filler ("Bash:git log main*" gives log and main, "Bash:git push --force*" push). With them
+    the record comes back with a prompt that names them ("the last commits on the main branch", "push my commit"),
+    before the command is tried, not only as it runs. Two kinds get them: a failure record scoped only to Bash
+    commands, and a never-rule (enforce.is_never_rule) with Bash patterns or a command named in its what ("Never
+    force-push to main" gives push and main). [] for any other record, and for one that has task words or paths."""
+    a = rec.get("applies") or {}
+    if a.get("tasks") or a.get("paths"):
+        return []
+    if rec.get("kind") != "failure":
+        import enforce
+        if not enforce.is_never_rule(rec):
+            return []
+    words = []
+    for pattern in _command_patterns(rec):
+        for word in pattern.split()[1:]:
             word = os.path.basename(word.rstrip("*").rstrip("/")).lower()
             if (len(word) < 3 or word in _TASK_FILLER or word.startswith("-") or "=" in word or "." in word
                     or any(c in word for c in "*?[]")):
@@ -477,11 +495,37 @@ def implied_tasks(rec):
     return words[:MAX_IMPLIED_TASKS]
 
 
+def stored_implied_tasks(rec):
+    """The implied task words to write into the record itself: only for a record already scoped to commands
+    (applies.tools), where they change nothing else. A project-wide never-rule keeps applies empty, so it is still
+    shown at every session start; its words are matched at prompt time (prompt_submit.task_records)."""
+    return implied_tasks(rec) if (rec.get("applies") or {}).get("tools") else []
+
+
+def fill_implied_tasks(root):
+    """At session start: give active records saved before they had implied task words their words, once, logged as
+    "updated". The ids updated."""
+    updated = []
+    with _locked(root):
+        for rec in load_records(root, status="active"):
+            tasks = stored_implied_tasks(rec)
+            if not tasks:
+                continue
+            rec["applies"]["tasks"] = tasks
+            write_record(root, rec)
+            append_log(root, "updated", rec["id"], "task words %s, from its commands" % ", ".join(tasks))
+            updated.append(rec["id"])
+        if updated:
+            rebuild_index(root)
+    return updated
+
+
 def write_record(root, rec):
     """Scrub, check and write one record to records/<id>.md. Returns the record as written. A failure record
-    saved with command patterns but no task words gets them (implied_tasks)."""
+    saved with command patterns but no task words gets them, and so does a never-rule scoped to commands
+    (stored_implied_tasks)."""
     rec = _clean(rec)
-    tasks = implied_tasks(rec)
+    tasks = stored_implied_tasks(rec)
     if tasks:
         rec["applies"]["tasks"] = tasks
     validate(rec)

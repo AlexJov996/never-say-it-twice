@@ -193,12 +193,33 @@ def counted_correction(hook_input):
     return enforce.breach_note([rec], said_by_person=True)
 
 
+KEEP_IN_ANSWER = ("Keep it in your answer too: never propose the forbidden command for the person to run; say the "
+                  "rule and its reason, and offer a way that keeps it.")
+BLOCKS = "This rule blocks: the call would be denied."
+
+
+def task_matches(rec, prompt):
+    """applies.tasks match the prompt; or, for a project-wide never-rule about a command, the words of that command
+    (store.implied_tasks), which stay out of its applies so that it is still shown at every session start."""
+    if scopes.task_matches(rec, prompt):
+        return True
+    if scopes.is_scoped(rec):
+        return False
+    words = store.implied_tasks(rec)
+    return bool(words) and scopes.task_matches({"applies": {"tasks": words}}, prompt)
+
+
 def task_records(hook_input):
-    """Active records whose applies.tasks match this prompt and that weren't shown yet this session."""
+    """Active records whose task words match this prompt and that weren't shown yet this session."""
     prompt = hook_input.get("prompt") or ""
     root = store.project_root(hook_input)
-    found = [r for r in store.load_records(root, status="active") if scopes.task_matches(r, prompt)]
+    found = [r for r in store.load_records(root, status="active") if task_matches(r, prompt)]
     return scopes.take_undelivered(root, hook_input.get("session_id"), found)
+
+
+def keep_line(rec):
+    """Under a never-rule the prompt brought back: keep it in the answer, not only in the calls."""
+    return "  " + (BLOCKS + " " if rec["enforce"] == "block" else "") + KEEP_IN_ANSWER
 
 
 def build(hook_input):
@@ -211,6 +232,8 @@ def build(hook_input):
         parts.append("never-say-it-twice: project memory for this task (agreed earlier; follow it):")
         for rec in records:
             parts.extend(hooklib.describe(rec))
+            if enforce.is_never_rule(rec):
+                parts.append(keep_line(rec))
         parts.append("")
     by = hooklib.git_user_name(store.project_root(hook_input))
     parts += [INSTRUCTION, hooklib.TEMPLATE_NOTES, hooklib.remember_command(hook_input.get("session_id"), by=by)]

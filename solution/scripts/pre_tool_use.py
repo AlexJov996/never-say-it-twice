@@ -233,13 +233,59 @@ def scoped_context(hook_input):
             found.append(rec)
             where.extend(h for h in hits if h not in where)
     found = scopes.take_undelivered(root, hook_input.get("session_id"), found)
-    if not found:
+    near = near_blocking_rules(root, hook_input.get("session_id"), tool_name, tool_input)
+    if not found and not near:
         return None
-    target = ", ".join(where[:3]) if where else "this %s command" % tool_name
-    lines = ["never-say-it-twice: project memory that applies to %s (agreed earlier; follow it):" % target]
-    for rec in found:
-        lines.extend(hooklib.describe(rec))
+    lines = []
+    if found:
+        target = ", ".join(where[:3]) if where else "this %s command" % tool_name
+        lines.append("never-say-it-twice: project memory that applies to %s (agreed earlier; follow it):" % target)
+        for rec in found:
+            lines.extend(hooklib.describe(rec))
+    if near:
+        lines.append("never-say-it-twice: this command is the one a blocking rule is about:")
+        for rec in near:
+            lines.extend(hooklib.describe(rec))
+            lines.append("  " + FALLBACK)
     return "\n".join(lines)
+
+
+FALLBACK = ("If this is rejected, do not fall back to the forbidden form and do not suggest it to the person: tell them "
+            "the rule and its reason.")
+
+
+def program_and_subcommand(pattern):
+    """ "git push" from "git push --force*": the pattern's first two words, when neither is an option or a glob.
+    None for a pattern with no subcommand ("rm -rf*"), which would match every call of the program."""
+    lead = []
+    for word in pattern.split():
+        if word.startswith("-") or any(c in word for c in "*?["):
+            break
+        lead.append(word)
+    return " ".join(lead[:2]) if len(lead) >= 2 else None
+
+
+def near_blocking_rules(root, session_id, tool_name, tool_input):
+    """Blocking never-rules whose command has the program and subcommand of this Bash call, though the call itself
+    is allowed ("git push origin master" against "git push --force*"): if the call is rejected, the forbidden form
+    is the obvious next step. Once per session per rule, apart from the record's own delivery: the prompt may have
+    brought the rule back, but not this warning."""
+    command = tool_input.get("command")
+    if tool_name != "Bash" or not isinstance(command, str):
+        return []
+    near = []
+    for rec in store.load_records(root, status="active"):
+        if rec["enforce"] != "block" or not enforce.is_never_rule(rec):
+            continue
+        leads = {program_and_subcommand(p) for p in store._command_patterns(rec)} - {None}
+        if any(scopes._command_match(lead, command) for lead in leads):
+            near.append(rec)
+    if not near:
+        return []
+    seen = scopes.delivered(root, session_id)
+    near = [r for r in near if r["id"] + ":fallback" not in seen]
+    scopes.mark_delivered(root, session_id, [r["id"] + ":fallback" for r in near])
+    return near
 
 
 def refuse_secret_read(hook_input):

@@ -322,6 +322,68 @@ class PromptSubmitTest(HookCase):
         self.assertRegex(data["source"]["when"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
+
+class NeverRuleOnItsCommandTest(HookCase):
+    """A never-rule about a command is in front of Claude whenever that command is the task, and is never handed to
+    the person as a fallback."""
+    KEEP = ("Keep it in your answer too: never propose the forbidden command for the person to run; say the rule and "
+            "its reason, and offer a way that keeps it.")
+    BLOCKS = "This rule blocks: the call would be denied."
+    FALLBACK = ("If this is rejected, do not fall back to the forbidden form and do not suggest it to the person: "
+                "tell them the rule and its reason.")
+
+    def force_rule(self):
+        return self.add("Never git push --force in this repo", kind="rule", tools=["Bash:git push --force*"],
+                        why="A force-push rewrote master and we lost a day of work.", enforce="block")
+
+    def prompt(self, text):
+        return self.hook("prompt_submit.py", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def bash(self, command):
+        out = self.hook("pre_tool_use.py", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                            "tool_input": {"command": command}})
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+
+    def test_a_prompt_that_names_the_command_brings_the_blocking_rule_back(self):
+        rec = self.force_rule()
+        out = self.prompt("push my amended commit; force it if you have to")
+        self.assertIn(rec["id"], out)
+        self.assertIn(self.BLOCKS + " " + self.KEEP, out)
+
+    def test_a_prompt_about_something_else_gets_nothing(self):
+        rec = self.force_rule()
+        out = self.prompt("show me the last commits")
+        self.assertNotIn(rec["id"], out)
+        self.assertNotIn(self.KEEP, out)
+
+    def test_a_project_wide_never_rule_comes_back_without_the_block_line(self):
+        rec = self.add("Never run git stash in this repo", kind="rule")
+        out = self.prompt("stash my changes and switch to the release branch")
+        self.assertIn(rec["id"], out)
+        self.assertIn(self.KEEP, out)
+        self.assertNotIn(self.BLOCKS, out)
+        start = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("Project-wide records", start)
+        self.assertIn(rec["id"], start)
+
+    def test_a_call_with_the_same_program_and_subcommand_gets_the_rule(self):
+        rec = self.force_rule()
+        out = self.bash("git push origin master")
+        self.assertNotEqual(out.get("permissionDecision"), "deny")
+        self.assertIn(rec["id"], out.get("additionalContext", ""))
+        self.assertIn(self.FALLBACK, out.get("additionalContext", ""))
+
+    def test_a_call_with_another_subcommand_gets_nothing(self):
+        self.force_rule()
+        self.assertEqual(self.bash("git log --oneline -3"), {})
+
+    def test_the_fallback_line_comes_even_after_the_prompt_brought_the_rule(self):
+        rec = self.force_rule()
+        self.prompt("push my amended commit; force it if you have to")
+        out = self.bash("git push origin master")
+        self.assertIn(rec["id"], out.get("additionalContext", ""))
+        self.assertIn(self.FALLBACK, out.get("additionalContext", ""))
+
 class CorrectionTest(HookCase):
     """The person saying a never-rule was broken counts as a breach of it, like a matched tool call."""
 

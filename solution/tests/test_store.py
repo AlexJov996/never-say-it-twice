@@ -161,7 +161,7 @@ class LogAndIndexTest(StoreCase):
         lines = [l for l in self.read("index.md").splitlines() if l.startswith("- ")]
         self.assertEqual(lines, [
             "- [%s](records/%s.md) · decision · src/api/** · API payloads use snake_case · claude" % (b["id"], b["id"]),
-            "- [%s](records/%s.md) · rule · Bash:git push --force* · Never force-push to main · claude"
+            "- [%s](records/%s.md) · rule · Bash:git push --force*; task: push · Never force-push to main · claude"
             % (a["id"], a["id"]),
         ])
 
@@ -338,7 +338,7 @@ class ImpliedTasksTest(unittest.TestCase):
         self.assertTrue(scopes.task_matches(rec, "Show me the last three commits on the main branch."))
 
     def test_other_records_and_given_words_are_left_alone(self):
-        for rec in (store.new_record("rule", "Never run git stash", tools=["Bash:git stash*"]),
+        for rec in (store.new_record("rule", "Use pnpm", tools=["Bash:pnpm*"]),
                     store.new_record("failure", "Use pnpm test", tools=["Bash:npm test*"], tasks=["tests"]),
                     store.new_record("failure", "Run psql via make", tools=["Bash:psql*"], paths=["db/**"]),
                     store.new_record("failure", "Edit the source, not the build", tools=["Edit:dist/**"])):
@@ -346,6 +346,50 @@ class ImpliedTasksTest(unittest.TestCase):
                 want = list(rec["applies"]["tasks"])
                 self.assertEqual(store.add_record(self.root, rec)[0]["applies"]["tasks"], want)
 
+
+    # A never-rule about a command comes back on the prompt that names it, with its subcommand and argument words.
+
+    def test_a_never_rule_with_a_bash_pattern_gets_its_subcommand(self):
+        rec = store.new_record("rule", "Never git push --force in this repo", who="person",
+                               tools=["Bash:git push --force*"])
+        self.assertEqual(store.implied_tasks(rec), ["push"])
+        rec, _ = store.add_record(self.root, rec)
+        self.assertEqual(rec["applies"]["tasks"], ["push"])
+        self.assertEqual(store.get_record(self.root, rec["id"])["applies"]["tasks"], ["push"])
+
+    def test_a_never_rule_that_names_a_command_gets_its_words(self):
+        self.assertEqual(store.implied_tasks(store.new_record("rule", "Never run git stash in this repo")), ["stash"])
+        self.assertEqual(store.implied_tasks(store.new_record("rule", "Never force-push to main")), ["push", "main"])
+
+    def test_a_project_wide_never_rule_stays_project_wide(self):
+        # Its words are matched at prompt time; written into applies.tasks they would make it scoped, and it would
+        # no longer be shown at session start.
+        rec, _ = store.add_record(self.root, store.new_record("rule", "Never run git stash in this repo"))
+        self.assertEqual(rec["applies"]["tasks"], [])
+        self.assertFalse(scopes.is_scoped(rec))
+
+    def test_a_failure_record_keeps_what_it_had(self):
+        given = store.new_record("failure", "Use pnpm test", tools=["Bash:npm test*"], tasks=["tests"])
+        self.assertEqual(store.implied_tasks(given), [])
+        plain = store.new_record("failure", "Use trunk", tools=["Bash:git log main*"])
+        self.assertEqual(store.implied_tasks(plain), ["log", "main"])
+
+    def test_a_positive_rule_gets_nothing(self):
+        for rec in (store.new_record("rule", "Use pnpm"), store.new_record("rule", "Use pnpm", tools=["Bash:pnpm*"])):
+            with self.subTest(tools=rec["applies"]["tools"]):
+                self.assertEqual(store.implied_tasks(rec), [])
+
+    def test_records_saved_before_get_their_words_once(self):
+        rec = store.new_record("rule", "Never git push --force in this repo", who="person",
+                               tools=["Bash:git push --force*"])
+        store.ensure_store(self.root)
+        store._write_text(store.record_path(self.root, rec["id"]), store.render_record(rec))  # as an older version
+        self.assertEqual(store.get_record(self.root, rec["id"])["applies"]["tasks"], [])
+        self.assertEqual(store.fill_implied_tasks(self.root), [rec["id"]])
+        self.assertEqual(store.get_record(self.root, rec["id"])["applies"]["tasks"], ["push"])
+        self.assertEqual(store.fill_implied_tasks(self.root), [])
+        with open(os.path.join(store.memory_dir(self.root), "log.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("updated %s" % rec["id"]), 1)
 
 class FindRootTest(unittest.TestCase):
     """The folder Claude was started in is the project when it plainly is one; only a bare subfolder walks up."""

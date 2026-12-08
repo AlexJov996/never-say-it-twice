@@ -155,6 +155,10 @@ def main(hook_input):
         moved = []
         sys.stderr.write("never-say-it-twice: stray store check skipped (%s)\n" % err.__class__.__name__)
     try:
+        store.fill_implied_tasks(root)  # records saved before never-rules had task words: once, logged
+    except Exception as err:  # a nicety: never let it cost the memory printout
+        sys.stderr.write("never-say-it-twice: task words skipped (%s)\n" % err.__class__.__name__)
+    try:
         imported = written.sync(root)
     except Exception as err:  # enforcing CLAUDE.md lines is a nicety: never let it cost the memory printout
         imported = []
