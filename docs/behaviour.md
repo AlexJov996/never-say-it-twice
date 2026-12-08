@@ -133,8 +133,15 @@ Two records about different commands of one program are different subjects, what
 `pnpm db:push`" and "Always run `pnpm check:links` before pushing" both stay. A never-rule is about the command it
 forbids, with the words after it (see Block repeat breaches): "Never run `git push` to main" (`git push main`) and
 "Never force-push to main" (`git push --force main`) both stay, and a force-push to main breaks both; "Never git push
---force to main" says the second again and replaces it, and so does `-f` for `--force`. Numbers, in digits or words
-("two"), say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass runs at the next session
+--force to main" says the second again and replaces it, and so does `-f` for `--force` (unless the rule it would
+replace blocks or was broken: see Block repeat breaches). Number words ("two") say nothing about the subject, but a
+word with a digit in it is a subject word of its own, whole: folder-1, v2, 3001, 2026-12-08. When two records differ
+in one word only, they are the same subject only when that word is a value: two numbers ("Use 2 spaces" / "Use 4
+spaces"), two tools of one kind (npm / pnpm), a yes-or-no pair (always / never, tabs / spaces, on / off, enable /
+disable, allow / forbid), or a word a choosing verb picks ("use X" / "use Y"). Any other swapped word names another
+thing, and both records stay: "Never edit migrations by hand" and "... vendor by hand", wiki/families and
+wiki/letopis, folder-1 and folder-2, "the hero image on the home page" and "... on the about page", staging and
+production, "Family pages" and "Concept pages". When the store or `CLAUDE.md` changes, a tidy pass runs at the next session
 start and stays short: duplicates, contradictions and `CLAUDE.md` lines that point at something gone, one short line
 each without the edit to propose ("Tidy: CLAUDE.md line 34 repeats line 3.", "Possibly stale: CLAUDE.md line 5 (…):
 the make target "test" … is no longer there."), except that a contradiction ends with the one short line it would
@@ -161,6 +168,11 @@ the line's list marker and its **bold** and `code`. `CLAUDE.md` is never changed
 code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
 logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
+Only you end a block: a record saved to replace a rule that blocks, or a never-rule already broken, whether named
+with `remember --supersedes` or found by its subject, is saved beside it, and the rule stays active and as it was.
+The log says "kept rule-… blocking: a superseding record does not end a block", and `remember` says "rule-… blocks
+and stays so until the person runs /never-say-it-twice:unblock rule-…; after that the new record replaces it". When
+you unblock it, the newest such record replaces it then. `/never-say-it-twice:retire` ends it too.
 A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
 `tee`, `cp`, `mv`, `rm` or `touch` there count, and so do `git checkout -- <file>`, `git restore <file>` (not
 `--staged` alone), `git clean -f`, a formatter that writes (`prettier --write`, `eslint --fix`, `biome format
@@ -184,8 +196,10 @@ project-wide rule. Script names keep their colons ("Never run `pnpm db:export`")
 `git push --force origin main` and `git push origin main --force-with-lease`, not a force-push to another branch.
 It counts -f too: `git push -f origin main` and `git push -fu origin main` are force-pushes.
 A rule that names no command gets one from the path it names, when that path is in the project: "Don't touch
-wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read), and a
-sentence about a path that isn't there counts nothing. Rules in Serbian, German, Spanish and French are read the
+wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read). The path is
+read at each call: a rule about a folder that isn't there yet counts nothing until it is, and `remember` says
+"enforced once public/photos/admin exists (nothing there now)" for a path with a slash, a file name, or a word after
+under, in or into in a rule that says what is done to it. Rules in Serbian, German, Spanish and French are read the
 same way ("Nikad ne pokreći git stash", "Nie git stash ausführen", "N'utilise jamais npm"). The pattern is never
 broader than what was said, also when Claude gives the patterns itself: a never-rule saved with `applies.tools`
 patterns that leave out the branch or target its sentence names (a word after to, on, onto, into or against in the
@@ -213,7 +227,10 @@ about `pnpm db:push` counts `pnpm run db:push`, `npm run db:push`, `yarn db:push
 `npx prisma db push`, `bunx prisma db push`, `./node_modules/.bin/prisma db push`. A rule about `prisma db push`
 counts `pnpm db:push` the other way round, and a script that calls a script (`"db:sync": "pnpm db:push"`) is
 followed once. Only the script's first command is read, as written: nothing is guessed. Without a package.json,
-`pnpm db:push` still counts `pnpm run db:push`. `remember` lists every spelling it will count.
+`pnpm db:push` still counts `pnpm run db:push`. `remember` lists every spelling it will count. A Bash pattern in
+`applies.tools` matches the same spellings: a record saved with `Bash:pnpm db:push*` comes back, and counts, for
+`pnpm db:push`, `pnpm -C . db:push`, `pnpm run db:push` and `pnpm exec prisma db push` (a star at its end is kept
+on each spelling, and a `--force` also takes `-f`), not for `pnpm test`.
 
 A rule with a condition ("Never push to main without asking me", "Never run `git push` unless the tests pass") is
 not enforced, with or without backticks: it holds only sometimes, and the plugin cannot tell when. It still comes
@@ -225,7 +242,10 @@ too. At session start each one that names a command ("Never run `npm install`") 
 project ("Don't edit anything in `src/generated/`") becomes a rule record with your line as written and the time
 git blame gives it. The record's id is a hash of the line, so each line is imported once. Breaches are counted and
 the second one blocks, as for any other rule. A blocked call quotes the line and its line number. When you change
-or remove the line, its record is retired with that reason. A line that a record already states is not imported,
+or remove the line, its record is retired with that reason. Put the same line back and it is enforced again: when
+every record of that line was retired because the line was changed or removed, the session start imports it as a
+new record (`rule-md-<hash>-2`), logs "re-imported … (CLAUDE.md line N)" and says "Now enforced" as for a new line.
+A line whose record is still active, was superseded, or was retired by you stays as it is. A line that a record already states is not imported,
 and the session start doesn't print imported rules again, because CLAUDE.md already says them. Lines the plugin
 can't match ("Never commit .env") are not imported. Neither are rules files scoped to `paths:`, since those hold
 only there. A line with a qualifier after the command or path is not imported either: "Never run `git push` without

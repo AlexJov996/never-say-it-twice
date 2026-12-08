@@ -500,6 +500,55 @@ class CommandsAreNotChoicesTest(StoreCase):
         self.assertIn(second["id"], index)
 
 
+# (older record, newer record, True when the newer one replaces the older). One word is swapped in each pair: only
+# a swapped value (a number, a member of one ALTERNATIVES group, a polarity pair, or a word a choosing verb picks)
+# is the same subject said again; any other swapped word is another thing the record is about.
+SWAPPED = (
+    ("Never edit migrations by hand", "Never edit vendor by hand", False),
+    ("Never edit wiki/families by hand", "Never edit wiki/letopis by hand", False),
+    ("Keep the originals in public/photos", "Keep the originals in public/drafts", False),
+    ("Always run `pnpm check:links` before pushing", "Always run `pnpm check:families` before pushing", False),
+    ("Deploy to staging with the release script", "Deploy to production with the release script", False),
+    ("Family pages need a sources section", "Concept pages need a sources section", False),
+    ("Never edit folder-1 by hand", "Never edit folder-2 by hand", False),
+    ("Keep the hero image on the home page", "Keep the hero image on the about page", False),
+    ("Use tabs in wiki files", "Use spaces in wiki files", True),
+    ("Use 2 spaces", "Use 4 spaces", True),
+    ("Always run tests before pushing", "Never run tests before pushing", True),
+    ("Use npm for installs", "Use pnpm for installs", True),
+    ("Don't edit wiki/families by hand", "Never edit wiki/families by hand", True),  # no subject word swapped
+)
+
+
+class SwappedWordTest(unittest.TestCase):
+    def test_a_swapped_word_is_the_same_subject_only_when_it_is_a_value(self):
+        for old_what, new_what, replaces in SWAPPED:
+            for kind in ("rule", "decision"):
+                with self.subTest(old=old_what, new=new_what, kind=kind):
+                    root = tempfile.mkdtemp(prefix="nsit-")
+                    try:
+                        old, _ = store.add_record(root, rule(old_what, kind=kind))
+                        new, replaced = store.add_record(root, rule(new_what, kind=kind, when="2026-12-07T13:00:00Z"))
+                        status = store.get_record(root, old["id"])["status"]
+                        if replaces:
+                            self.assertEqual((replaced or {}).get("id"), old["id"])
+                            self.assertEqual(status, "superseded")
+                        else:
+                            self.assertIsNone(replaced)
+                            self.assertEqual(status, "active")
+                            self.assertEqual(store.get_record(root, new["id"])["status"], "active")
+                    finally:
+                        shutil.rmtree(root)
+
+    def test_a_token_with_a_digit_is_a_subject_word_of_its_own(self):
+        for text, words in (("Never edit folder-1 by hand", {"folder-1", "edit", "hand"}),
+                            ("Pin the API to v2", {"pin", "api", "v2"}),
+                            ("The dev server listens on 3001", {"dev", "server", "listen", "3001"}),
+                            ("Freeze deploys until 2026-12-08", {"freeze", "deploy", "until", "2026-12-08"})):
+            with self.subTest(text=text):
+                self.assertEqual(store.subject_words(text), words)
+
+
 class FindRootTest(unittest.TestCase):
     """The folder Claude was started in is the project when it plainly is one; only a bare subfolder walks up."""
 

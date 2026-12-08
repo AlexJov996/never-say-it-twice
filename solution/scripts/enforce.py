@@ -383,6 +383,38 @@ def path_words(text, root=None):
     return found
 
 
+def absent_paths(rec, root=None):
+    """The paths a never-rule names that are not in the project yet: "public/photos/admin" from "Never edit
+    anything under public/photos/admin" saved while that folder is absent. implied_paths reads the project at each
+    call, so the rule is enforced once the path exists. A word counts when it holds a "/" or looks like a file name,
+    or when it comes after under, in, into... in a rule that says what is done to it (an edit verb): "Never run
+    tests in parallel" names no path. [] for a rule that names a command, has a condition or is about code."""
+    import written  # written imports enforce: imported here, when it is needed
+    forbidden = _forbidden_part(rec)
+    if not forbidden or named_commands(rec) or condition(rec, root) or is_code_rule(rec, root):
+        return []
+    negation, text = forbidden
+    edits = bool(written._EDIT_VERB.search(text) or written._FOREIGN_EDIT_VERB.search(negation.group(0) + " " + text))
+    root = os.path.realpath(root or store.project_root())
+    words = list(re.finditer(r"\S+", text))
+    found = []
+    for i, m in enumerate(words):
+        raw = m.group(0)
+        word = re.sub(r"^\./", "", raw.strip("`'\"“”‘’()[]{}<>,;:!?").rstrip(".")).rstrip("/")
+        before = words[i - 1].group(0).lower() if i > 0 else ""
+        after_place = edits and (before in _PLACE_WORDS or bool(_EDIT_VERB.match(before)))
+        if not word or _GLOB_CHARS.search(word) or os.path.isabs(word) or word.startswith("~"):
+            continue
+        if not ("/" in raw or _FILENAME.match(word) or word in KNOWN_FILENAMES or after_place):
+            continue
+        full = os.path.realpath(os.path.join(root, word))
+        if full == root or not full.startswith(root + os.sep) or os.path.exists(full):
+            continue
+        if word not in found:
+            found.append(word)
+    return found
+
+
 def _project_glob(root, word):
     """word as a glob in the project at root: "<folder>/**" for a folder, the path for a file, the word itself for
     a glob whose fixed folder is in the project; None for anything outside it or not there."""
@@ -664,6 +696,9 @@ def enforced_on(rec, root=None):
     paths = implied_paths(rec, root)
     if paths:
         return "breaches are counted on: %s (from its what)" % ", ".join(paths)
+    absent = absent_paths(rec, root)
+    if absent:
+        return "enforced once %s exist%s (nothing there now)" % (_and(absent), "s" if len(absent) == 1 else "")
     return ("note: this never-rule names no command or path the plugin can match, so a breach can't be counted and it "
             "will never block. To have it enforced, put the command in backticks in what (Never run `git stash`).")
 
@@ -702,6 +737,9 @@ def enforced_on_short(rec, root=None):
     paths = implied_paths(rec, root)
     if paths:
         return ", ".join(paths)
+    absent = absent_paths(rec, root)
+    if absent:
+        return "%s, once %s (nothing there now)" % (", ".join(absent), "it exists" if len(absent) == 1 else "they exist")
     return "nothing the plugin can match (no command or path in backticks in what)"
 
 

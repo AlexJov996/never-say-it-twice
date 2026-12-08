@@ -214,6 +214,53 @@ class ShellFormsTest(unittest.TestCase):
         self.assertIn(["git", "stash"], scopes.simple_commands("g=git; ${g} stash"))
 
 
+class ToolPatternSpellingsTest(unittest.TestCase):
+    """A Bash tools pattern the model saved matches every spelling of its command, as a never-rule's implied
+    commands do (scopes.spellings): the script by name, with run, and what it runs, bare or through a runner."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-spell-"))
+        with open(os.path.join(self.root, "package.json"), "w") as f:
+            json.dump({"scripts": {"db:push": "prisma db push", "test": "vitest"}}, f)
+        open(os.path.join(self.root, "pnpm-lock.yaml"), "w").close()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def matches(self, rec, command):
+        return scopes.tool_matches(rec, "Bash", {"command": command}, [], self.root)
+
+    def test_a_script_pattern_matches_every_spelling(self):
+        rec = rec_with(tools=["Bash:pnpm db:push*"])
+        for command in ("pnpm db:push", "pnpm -C . db:push", "pnpm run db:push", "pnpm exec prisma db push"):
+            with self.subTest(command=command):
+                self.assertTrue(self.matches(rec, command))
+        self.assertFalse(self.matches(rec, "pnpm test"))
+
+    def test_the_spellings_are_worked_out_once_per_record(self):
+        rec = rec_with(tools=["Bash:pnpm db:push*"])
+        real = scopes.spellings
+        calls = []
+
+        def counting(*args, **kw):
+            calls.append(args)
+            return real(*args, **kw)
+
+        scopes.spellings = counting
+        try:
+            for command in ("pnpm test", "pnpm run db:push", "git status"):
+                self.matches(rec, command)
+        finally:
+            scopes.spellings = real
+        self.assertEqual(len([c for c in calls if c[0].startswith("pnpm db:push")]), 1)
+
+    def test_a_pattern_for_another_tool_is_unchanged(self):
+        rec = rec_with(tools=["Edit:prisma/**"])
+        self.assertTrue(scopes.tool_matches(rec, "Edit", {"file_path": "x"}, ["prisma/schema.prisma"], self.root))
+        self.assertFalse(scopes.tool_matches(rec, "Edit", {"file_path": "x"}, ["src/a.ts"], self.root))
+        self.assertFalse(scopes.tool_matches(rec, "Bash", {"command": "pnpm exec prisma db push"}, [], self.root))
+
+
 class WrittenPathsTest(unittest.TestCase):
     """The files a shell command writes, for writers the plain path matcher does not see."""
 

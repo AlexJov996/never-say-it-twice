@@ -138,6 +138,75 @@ class ForcePushTest(EnforceCase):
         self.assertEqual(self.before("Bash", {"command": command})["permissionDecision"], "allow")
 
 
+FORCE_RULE = "Never git push --force in this repo"
+LIFTED = "Force-pushing main is allowed again"
+
+
+class SupersedingABlockTest(EnforceCase):
+    """A record that supersedes a blocking rule (or a never-rule already broken) is saved beside it: the block ends
+    only when the person runs unblock or retire."""
+
+    def remember(self, what, supersedes=None, kind="decision"):
+        args = ["--supersedes", supersedes] if supersedes else []
+        proc = run_hook("remember.py", None, self.root, args=args, stdin=json.dumps(
+            {"kind": kind, "what": what, "why": "the owner said so", "source": {"who": "claude", "said": "x"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def denied(self, command="git push --force origin main"):
+        return self.before("Bash", {"command": command}, "s-%d" % len(self.log())).get("permissionDecision") == "deny"
+
+    def test_supersedes_does_not_lift_a_block(self):
+        rec = self.add(FORCE_RULE, kind="rule", enforce="block")
+        self.assertTrue(self.denied())
+        out = self.remember(LIFTED, supersedes=rec["id"])
+        self.assertIn("%s blocks and stays so until the person runs /never-say-it-twice:unblock %s; after that the "
+                      "new record replaces it" % (rec["id"], rec["id"]), out)
+        self.assertNotIn("now superseded", out)
+        self.assertEqual((self.rule(rec)["status"], self.rule(rec)["enforce"]), ("active", "block"))
+        self.assertIn("kept %s blocking: a superseding record does not end a block" % rec["id"], self.log())
+        self.assertTrue(any(r["what"] == LIFTED and r["status"] == "active" for r in store.load_records(self.root)))
+        self.assertTrue(self.denied())
+        self.assertTrue(self.denied("git push --force-with-lease origin main"))
+
+    def test_a_plain_contradicting_decision_leaves_the_block(self):
+        rec = self.add(FORCE_RULE, kind="rule", enforce="block")
+        self.remember("Force-pushing is fine now, git push --force when needed")
+        self.assertEqual((self.rule(rec)["status"], self.rule(rec)["enforce"]), ("active", "block"))
+        self.assertTrue(self.denied())
+
+    def test_a_broken_never_rule_is_kept_too(self):
+        rec = self.add(FORCE_RULE, kind="rule")
+        store.update_field(self.root, rec["id"], "breaches", 1)
+        out = self.remember(LIFTED, supersedes=rec["id"])
+        self.assertIn("/never-say-it-twice:unblock %s" % rec["id"], out)
+        self.assertEqual(self.rule(rec)["status"], "active")
+
+    def test_a_reminding_rule_is_superseded_as_before(self):
+        rec = self.add(FORCE_RULE, kind="rule")
+        out = self.remember(LIFTED, supersedes=rec["id"])
+        self.assertIn("now superseded", out)
+        self.assertEqual(self.rule(rec)["status"], "superseded")
+        self.assertFalse(self.denied())
+
+    def test_unblock_then_the_new_record_replaces_it(self):
+        rec = self.add(FORCE_RULE, kind="rule", enforce="block")
+        self.remember(LIFTED, supersedes=rec["id"])
+        [new] = [r for r in store.load_records(self.root) if r["what"] == LIFTED]
+        out = self.hook("unblock.py", args=["%s I am the owner" % rec["id"]])
+        self.assertIn("Unblocked %s" % rec["id"], out)
+        self.assertIn("%s replaces it" % new["id"], out)
+        self.assertEqual((self.rule(rec)["status"], self.rule(rec)["superseded_by"]), ("superseded", new["id"]))
+        self.assertFalse(self.denied())
+
+    def test_unblock_first_then_supersede_works(self):
+        rec = self.add(FORCE_RULE, kind="rule", enforce="block")
+        self.hook("unblock.py", args=[rec["id"]])
+        self.assertIn("now superseded", self.remember(LIFTED, supersedes=rec["id"]))
+        self.assertEqual(self.rule(rec)["status"], "superseded")
+        self.assertFalse(self.denied())
+
+
 class PathRuleTest(EnforceCase):
     def test_edits_in_a_folder_count_and_then_block(self):
         rec = self.add("Don't edit files in dist/, they are built", kind="rule", paths=["dist/**"])
@@ -209,6 +278,20 @@ class UnscopedNeverRuleTest(EnforceCase):
             {"kind": "rule", "what": "Never deploy on Fridays", "source": {"who": "person", "said": "x"}}))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("names no command or path", proc.stdout)
+
+    def test_remember_says_a_path_that_is_not_there_yet_is_enforced_once_it_is(self):
+        from tests.test_hooks import run_hook
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps(
+            {"kind": "rule", "what": "Never edit anything under public/photos/admin", "why": "the admin writes there",
+             "source": {"who": "person", "said": "x"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("enforced once public/photos/admin exists (nothing there now)", proc.stdout)
+        self.assertNotIn("names no command or path", proc.stdout)
+        [rec] = store.load_records(self.root)
+        os.makedirs(os.path.join(self.root, "public", "photos", "admin"))
+        edit = {"file_path": os.path.join(self.root, "public", "photos", "admin", "a.jpg"), "content": "x"}
+        self.assertIn("Breach 1 of 2", self.after("Write", edit)["additionalContext"])
+        self.assertEqual(self.rule(rec)["breaches"], 1)
 
     def test_it_stays_project_wide(self):
         rec = self.stash_rule()

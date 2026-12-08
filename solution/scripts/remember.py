@@ -13,7 +13,9 @@ between --- lines) or as JSON with the same fields:
 Fills in what can be filled (id, time), removes secrets, checks every field, writes .claude/memory/records/<id>.md,
 narrows a never-rule's Bash patterns to the branch or target its sentence names ("Never force-push to main"
 saved with "Bash:git push --force*" is kept as "Bash:git push --force* main"), replaces an older record about the
-same subject (or the one named with --supersedes), logs it and rebuilds index.md. Prints what it did; on a bad record prints why to stderr and exits 1, so Claude can fix it.
+same subject (or the one named with --supersedes), logs it and rebuilds index.md. A rule that blocks (or a
+never-rule already broken) is not replaced: the record is saved beside it, and the block ends only when the person
+runs /never-say-it-twice:unblock (the new record replaces it then) or retires it. Prints what it did; on a bad record prints why to stderr and exits 1, so Claude can fix it.
 
 Claude Code treats .claude/ as protected and won't let Claude write there with its own tools without asking, so
 records are saved through this script instead.
@@ -159,6 +161,8 @@ def main(argv):
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
         print(store.replaced_line(rec))
+    if store.kept_line(rec):
+        print(store.kept_line(rec))
     if narrowed:
         print("  narrowed to what you said: %s (the sentence names %s; the patterns did not)"
               % (", ".join(narrowed), " and ".join(enforce.target_words(rec))))

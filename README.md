@@ -167,7 +167,7 @@ Everything is written inside the project you use it in, never inside the plugin:
 <project>/.claude/memory/
   index.md          one line per active record: id · kind · where it applies · what · who said it (rebuilt)
   records/<id>.md   one record per file: frontmatter, then a short readable note
-  log.md            append-only history: added, retired, superseded, stale, breach, blocked, unblocked
+  log.md            append-only history: added, re-imported, retired, superseded, kept, stale, breach, blocked, unblocked
 <project>/.claude/rules/<id>.md   a native Claude Code rule for each active record scoped to paths
 ```
 
@@ -242,6 +242,7 @@ session that plants an API key, a GitHub token and a `.env` password, then greps
 - An until date is read day first (`31.12.2026`, `31/12/26`); `end of <month>` only in English; "tomorrow" or "next week" is free text.
 - An until it can't check ("when the admin ships") never ends by itself: the record is listed at every session start until you retire it.
 - A reason in a second sentence after a choice is taken only when it speaks against something ("GSAP alone janks on Safari"); "it's nicer" is not.
+- A record that would replace a blocking or already broken rule, even one that only says it again, is saved beside it; the rule ends only with unblock or retire.
 - The plugin never writes `CLAUDE.md`; it only proposes edits.
 
 ## Tests and evals

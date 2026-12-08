@@ -613,9 +613,44 @@ def _command_match(pattern, command, root=None):
     return False
 
 
+_SPELLINGS_KEY = "_bash_spellings"  # on a record dict: never written (store renders only its fields)
+_TRAILING_STAR = re.compile(r"\*+$")
+_FORCE = re.compile(r"(?<!\S)--force\*?(?!\S)")
+
+
+def _bash_spellings(rec, rest, root):
+    """[rest, then every other spelling of its command] for a Bash tools pattern: what scopes.spellings gives a
+    never-rule's implied command (the script by name and with run, what it runs, bare and through the runner), a
+    star the pattern ends with kept on each ("pnpm db:push*" is also "pnpm run db:push*" and "pnpm exec prisma db
+    push*"), and -f* beside a --force. Worked out once per record and root, and kept on the record dict."""
+    cache = rec.get(_SPELLINGS_KEY)
+    key = os.path.realpath(root or store.project_root())
+    if not cache or cache[0] != key:
+        cache = (key, {})
+        rec[_SPELLINGS_KEY] = cache
+    if rest not in cache[1]:
+        pattern = " ".join(rest.split())
+        star = _TRAILING_STAR.search(pattern)
+        base = pattern[:star.start()].rstrip() if star else pattern
+        out = [rest]
+        if base:
+            for spelling in spellings(base, key):
+                text = spelling + (star.group(0) if star else "")
+                if text not in out and text != pattern:
+                    out.append(text)
+        for text in list(out):
+            if _FORCE.search(text):
+                alias = _FORCE.sub("-f*", text)
+                if alias not in out:
+                    out.append(alias)
+        cache[1][rest] = out
+    return cache[1][rest]
+
+
 def tool_matches(rec, tool_name, tool_input, rel_paths, root=None):
     """True when one of the record's applies.tools patterns matches this tool call. "Edit" names a tool;
-    "Bash:psql*" a tool and a command; "Edit:src/api/**" a tool and a path."""
+    "Bash:psql*" a tool and a command; "Edit:src/api/**" a tool and a path. A Bash pattern matches every spelling
+    of its command (_bash_spellings), as a never-rule's implied command does."""
     for pattern in rec["applies"]["tools"]:
         name, sep, rest = pattern.partition(":")
         if name.strip().lower() not in ("*", (tool_name or "").lower()):
@@ -623,8 +658,10 @@ def tool_matches(rec, tool_name, tool_input, rel_paths, root=None):
         if not sep or not rest.strip() or rest.strip() == "*":
             return True
         command = (tool_input or {}).get("command")
-        if isinstance(command, str) and _command_match(rest, command, root):
-            return True
+        if isinstance(command, str):
+            forms = _bash_spellings(rec, rest, root) if name.strip().lower() == "bash" else [rest]
+            if any(_command_match(form, command, root) for form in forms):
+                return True
         if any(glob_match(rest.strip(), p) for p in rel_paths):
             return True
     return False
