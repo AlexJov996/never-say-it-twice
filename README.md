@@ -209,7 +209,9 @@ session that plants an API key, a GitHub token and a `.env` password, then greps
 ## Known limits
 
 - A "never" line you wrote by hand with a qualifier ("without asking", "on prod") is not enforced; the session start says so.
-- A shell write the plugin cannot read (through `cd`, a formatter's `--write`, a script) does not count as touching a path.
+- A shell write the plugin cannot read (a script, `python -c` or `node -e` that writes a file) does not count as touching a path.
+- A variable set in an earlier command (`export G=git` in one call, `$G stash` in the next) is not read; one set on the same line is.
+- A "never" rule with a condition ("Never push to main without asking me") is reminded, not enforced; `remember` says so.
 - A correction counts as a breach only with someone to blame ("you did it again"); "again, please" is a request.
 - A printed exit code is read only in the common shapes: `EXIT: 1`, `exit code 2`, `rc=1`, a bare `$?`.
 - The end-of-turn hook knows decision shapes in five languages; a decision in another language is kept only when Claude saves it.

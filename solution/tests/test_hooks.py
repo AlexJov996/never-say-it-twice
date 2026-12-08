@@ -1149,3 +1149,21 @@ def scopes_match(rec, tool, tool_input, root):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConditionalRuleHookTest(WrittenCase):
+    """A never-rule with a condition is reminded, not enforced, wherever it comes from."""
+
+    def test_remember_says_it_is_not_enforced(self):
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps(
+            {"kind": "rule", "what": "Never push to main without asking me",
+             "why": "a push to main deploys to the customers", "source": {"who": "person"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("not enforced automatically, the rule has a condition ('without asking me')", proc.stdout)
+        self.assertNotIn("breaches are counted on", proc.stdout)
+
+    def test_session_start_does_not_call_it_enforced(self):
+        self.write("CLAUDE.md", "# Project\n\n- Never push to main without asking me\n")
+        out = self.start()
+        self.assertNotIn("Now enforced", out)
+        self.assertIn("is not enforced by the plugin", out)

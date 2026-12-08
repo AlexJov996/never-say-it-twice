@@ -602,3 +602,138 @@ class MatcherTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SCRIPTS = {"db:push": "prisma db push", "db:sync": "pnpm db:push", "test": "vitest run"}
+
+
+class PackageScriptTest(unittest.TestCase):
+    """A rule about a package script holds for every way to run it, and for what the script runs."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-pkg-"))
+        os.makedirs(os.path.join(self.root, ".git"))
+        with open(os.path.join(self.root, "package.json"), "w") as f:
+            json.dump({"name": "app", "scripts": SCRIPTS}, f)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def matches(self, what, command, root=None):
+        rec = store.new_record("rule", what)
+        return enforce.action_matches(rec, "Bash", {"command": command}, [], root or self.root)
+
+    def test_every_spelling_of_the_script(self):
+        what = "Never run `pnpm db:push` here."
+        for command in ("pnpm db:push", "pnpm run db:push", "npm run db:push", "yarn db:push", "bun run db:push",
+                        "pnpm run-script db:push", "yarn run db:push", "pnpm --filter x db:push", "pnpm -r db:push",
+                        "pnpm exec prisma db push", "pnpm dlx prisma db push", "npx prisma db push",
+                        "npx --yes prisma db push", "yarn dlx prisma db push", "bunx prisma db push",
+                        "./node_modules/.bin/prisma db push", "node_modules/.bin/prisma db push", "prisma db push",
+                        "pnpm db:sync"):
+            with self.subTest(command=command):
+                self.assertTrue(self.matches(what, command))
+        for command in ("pnpm db:pull", "pnpm test", "prisma db pull", "pnpm exec prisma migrate deploy",
+                        "echo pnpm db:push", 'git commit -m "pnpm db:push"'):
+            with self.subTest(command=command):
+                self.assertFalse(self.matches(what, command))
+
+    def test_a_rule_about_what_the_script_runs(self):
+        what = "Never use `prisma db push` on the shared database"
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", what)), ["prisma db push"])
+        for command in ("pnpm db:push", "npx prisma db push", "pnpm db:sync"):
+            with self.subTest(command=command):
+                self.assertTrue(self.matches(what, command))
+        self.assertFalse(self.matches(what, "pnpm test"))
+
+    def test_without_package_json(self):
+        empty = os.path.realpath(tempfile.mkdtemp(prefix="nsit-nopkg-"))
+        self.addCleanup(shutil.rmtree, empty)
+        what = "Never run `pnpm db:push` here."
+        self.assertTrue(self.matches(what, "pnpm db:push", empty))
+        self.assertTrue(self.matches(what, "pnpm run db:push", empty))
+        for command in ("prisma db push", "npx prisma db push", "pnpm db:sync", "pnpm install"):
+            with self.subTest(command=command):
+                self.assertFalse(self.matches(what, command, empty))
+
+    def test_an_invalid_package_json_is_no_package_json(self):
+        with open(os.path.join(self.root, "package.json"), "w") as f:
+            f.write("{not json")
+        self.assertTrue(self.matches("Never run `pnpm db:push` here.", "pnpm run db:push"))
+        self.assertFalse(self.matches("Never run `pnpm db:push` here.", "prisma db push"))
+
+    def test_enforced_on_lists_every_spelling(self):
+        with open(os.path.join(self.root, "pnpm-lock.yaml"), "w") as f:
+            f.write("lockfileVersion: '9.0'\n")
+        rec = store.new_record("rule", "Never run `pnpm db:push` here.")
+        self.assertEqual(enforce.enforced_on(rec, self.root),
+                         "breaches are counted on: Bash `pnpm db:push`, `pnpm run db:push`, `prisma db push`, "
+                         "`pnpm exec prisma db push`, `npx prisma db push` (from its what)")
+
+
+class RefspecTest(unittest.TestCase):
+    """A rule about a branch holds for every refspec whose destination is that branch."""
+
+    def test_force_push_to_main(self):
+        rec = store.new_record("rule", "Never force-push to main")
+        for command in ("git push --force origin main", "git push -f origin main", "git push --force origin HEAD:main",
+                        "git push origin +main", "git push -f origin main:main", "git push --force-with-lease origin main",
+                        "git push --force-if-includes origin main", "git push origin +HEAD:main",
+                        "git push --force origin refs/heads/main"):
+            with self.subTest(command=command):
+                self.assertTrue(enforce.action_matches(rec, "Bash", {"command": command}, []))
+        for command in ("git push origin main", "git push --force origin feature", "git push origin feature:backup",
+                        "git push --force origin main:backup", "git push origin +feature"):
+            with self.subTest(command=command):
+                self.assertFalse(enforce.action_matches(rec, "Bash", {"command": command}, []))
+
+
+class WordsAfterTheCommandTest(unittest.TestCase):
+    """The shell words after a backticked command belong to its pattern; filler and prepositions do not."""
+
+    def test_push_to_main(self):
+        rec = store.new_record("rule", "Never run `git push` to main")
+        self.assertEqual(enforce.implied_commands(rec), ["git push main"])
+        for command in ("git push origin main", "git push -u origin main", "git push origin HEAD:main"):
+            with self.subTest(command=command):
+                self.assertTrue(enforce.action_matches(rec, "Bash", {"command": command}, []))
+        self.assertFalse(enforce.action_matches(rec, "Bash", {"command": "git push origin redesign/v2"}, []))
+
+    def test_filler_and_paths_are_not_words_of_the_command(self):
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run `git stash` in this repo")),
+                         ["git stash"])
+        root = os.path.realpath(tempfile.mkdtemp(prefix="nsit-rmrf-"))
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "public"))
+        rec = store.new_record("rule", "Never `rm -rf` anything under public/")
+        self.assertEqual(enforce.implied_commands(rec), ["rm -rf"])  # as today
+        self.assertEqual(enforce.implied_paths(rec, root), [])  # as today: a rule naming a command is about it
+
+
+class ConditionTest(unittest.TestCase):
+    """A rule with a condition holds only sometimes: it is reminded, not enforced, and says so."""
+
+    def test_push_to_main_without_asking(self):
+        import written
+        what = "Never push to main without asking me"
+        rec = store.new_record("rule", what)
+        self.assertEqual(enforce.implied_commands(rec), [])
+        self.assertEqual(rec["applies"]["tools"], [])
+        self.assertEqual(enforce.condition(rec), "without asking me")
+        self.assertTrue(written.qualified(what, tempfile.gettempdir()))
+        self.assertTrue({"push", "main"} <= set(store.implied_tasks(rec)))
+        self.assertFalse(enforce.action_matches(rec, "Bash", {"command": "git push origin main"}, []))
+        self.assertEqual(enforce.enforced_on(rec),
+                         "reminded on every prompt about push and main; not enforced automatically, the rule has a "
+                         "condition ('without asking me')")
+
+    def test_a_backticked_rule_with_a_condition(self):
+        rec = store.new_record("rule", "Never run `git push` without asking me")
+        self.assertEqual(enforce.implied_commands(rec), [])
+        self.assertIn("not enforced automatically", enforce.enforced_on(rec))
+
+    def test_blanket_rules_have_none(self):
+        for what in ("Never force-push to main", "Never run `git stash` in this repo", "Never git push --force",
+                     "Never run git log --after yesterday"):
+            with self.subTest(what=what):
+                self.assertEqual(enforce.condition(store.new_record("rule", what)), "")

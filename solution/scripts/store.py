@@ -458,7 +458,8 @@ MAX_IMPLIED_TASKS = 6
 def _command_patterns(rec):
     """The command patterns a record is about: its Bash patterns in applies.tools ("Bash:git log main*" is
     "git log main*"), or, for a never-rule saved without applies, the commands its what names
-    (enforce.implied_commands: "Never run git stash in this repo" is "git stash")."""
+    (enforce.named_commands: "Never run git stash in this repo" is "git stash"; also for a rule with a condition,
+    which is reminded with these words though not enforced)."""
     patterns = []
     for pattern in (rec.get("applies") or {}).get("tools") or []:
         name, sep, rest = pattern.partition(":")
@@ -467,7 +468,7 @@ def _command_patterns(rec):
     if patterns or rec.get("kind") == "failure":
         return patterns
     import enforce  # enforce imports store: imported here, when it is needed
-    return enforce.implied_commands(rec)
+    return enforce.named_commands(rec)
 
 
 def implied_tasks(rec):

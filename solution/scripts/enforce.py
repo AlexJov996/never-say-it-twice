@@ -39,7 +39,7 @@ KNOWN_PROGRAMS = frozenset("""
     rails rake php composer artisan go cargo rustup java mvn gradle dotnet make cmake docker docker-compose podman
     kubectl helm terraform tofu ansible aws gcloud az firebase vercel netlify heroku fly flyctl psql mysql mongo
     mongosh redis-cli sqlite3 rm mv cp chmod chown curl wget ssh scp rsync brew apt apt-get yum dnf pacman
-    systemctl killall pkill dd mkfs truncate
+    systemctl killall pkill dd mkfs truncate prisma drizzle-kit supabase wrangler
 """.split())
 
 _RUN_VERB = r"(?:run|running|execute|executing|exec|call|calling|invoke|invoking|type|typing|%s)" % tidy.FOREIGN_RUN_VERBS
@@ -66,20 +66,49 @@ _FILLER_END = re.compile(r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s
 # "to main", "onto develop": the branch or target after a command. The preposition is dropped and the word kept.
 _PREPOSITIONS = frozenset(("to", "on", "onto", "into", "against", "towards"))
 _SHELL_WORD = re.compile(r"^[\w@%+=:,./*~-]+$")
+# Words after a backticked command that are English, not arguments: "Never `rm -rf` anything under public/".
+_TAIL_STOP = frozenset("""
+    a an the any all anything everything something nothing file files folder folders dir dirs directory directories
+    under in inside within into from at of for with by this that these those here there it them its again ever
+    anymore please branch branches repo repository project code
+""".split())
+
+# Words after the command or path that make the rule hold only sometimes: "without asking me", "on prod",
+# "unless the schema changed". In English, Serbian, German, Spanish and French. The fillers of _FILLER_END ("in this
+# repo", "here") are none. An option ("--after") is no qualifier.
+_QUALIFIER_WORDS = (
+    r"without|unless|until|outside|except|other\s+than|only|before|after|while|during|when|whenever|if|"
+    r"on\s+prod|on\s+production|to\s+prod|to\s+production|"
+    r"in\s+prod|in\s+production|in\s+ci|on\s+ci|in\s+staging|on\s+main|on\s+master|"
+    r"bez|osim|samo|pre|posle|van|izvan|"
+    r"ohne|au(?:ß|ss)er|nur|vor|nach|au(?:ß|ss)erhalb|"
+    r"sin|salvo|excepto|s[óo]lo|antes|despu[ée]s|fuera|"
+    r"sans|sauf|seulement|avant|apr[èe]s|hors")
+_QUALIFIER = re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % _QUALIFIER_WORDS, re.I)
+_QUALIFIER_FIRST = re.compile(r"(?:%s)(?![\w-])" % _QUALIFIER_WORDS, re.I)
+_PATH_QUALIFIER = re.compile(r"(?<![\w-])directly(?![\w-])", re.I)  # "Don't edit src/generated/ directly"
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 _SCRIPT = re.compile(r"^(?:\.{0,2}/\S+|\S+\.(?:sh|bash|py|js|mjs|ts|rb|pl|php))$")
 
 
 def _command_in(phrase, run_verb):
-    """The command a phrase names ("git stash" from "git stash in this repo"), or None."""
+    """The command a phrase names ("git stash" from "git stash in this repo"), or None. Words after a command in
+    backticks that are shell words (once filler and a preposition are dropped) belong to it: "`git push` to main"
+    is "git push main". The words from a qualifier on ("without asking me") are left out: see condition."""
     quoted = re.match(r"`([^`]+)`", phrase)  # where the command goes: "Never edit `dist/`" names no command
     if quoted:
         command = quoted.group(1).strip()
         if not simple_command(command):
             return None
         # A program it can be sure of: "No `console.log` in committed code" names no command.
-        return command if _program(scopes.simple_commands(command)[0][0], run_verb) else None
+        if not _program(scopes.simple_commands(command)[0][0], run_verb):
+            return None
+        return " ".join([command] + _tail_words(phrase[quoted.end():]))
     if "`" in phrase:
         return None
+    qualifier = _QUALIFIER.search(phrase)
+    if qualifier:
+        phrase = phrase[:qualifier.start()]
     words = phrase.split()
     while words and _FILLER_END.search(" " + " ".join(words)):
         words = _FILLER_END.sub("", " " + " ".join(words)).split()
@@ -91,6 +120,25 @@ def _command_in(phrase, run_verb):
     if not _program(words[0], run_verb):
         return None
     return " ".join(words)
+
+
+def _tail_words(tail):
+    """The shell words after a backticked command that are its arguments: "main" from " to main", nothing from
+    " in this repo", " anything under public/" or " on the shared database"."""
+    end = _SENTENCE_END.search(tail)
+    tail = tail[:end.start()] if end else tail
+    qualifier = _QUALIFIER.search(tail)
+    tail = tail[:qualifier.start()] if qualifier else tail
+    tail = _TRAILING_VERB.sub("", " " + tail.strip())
+    words = tail.split()
+    while words and _FILLER_END.search(" " + " ".join(words)):
+        words = _FILLER_END.sub("", " " + " ".join(words)).split()
+    if words and words[0].lower() in _PREPOSITIONS:
+        words = words[1:]
+    if (not words or len(words) > 2 or any(w.lower() in _TAIL_STOP for w in words)
+            or not all(_SHELL_WORD.match(w) and w.isascii() for w in words)):
+        return []
+    return words
 
 
 def _program(word, run_verb):
@@ -142,13 +190,14 @@ def _forbidden_part(rec):
     return negation, rest
 
 
-def implied_commands(rec):
-    """The commands a never-rule saved without applies names in its what, as patterns for scopes._command_match:
-    ["git stash"] from "Never run git stash in this repo", ["git stash", "git reset --hard"] from "Never run
-    `git stash` or `git reset --hard`". Only the forbidden part counts ("Never use npm, use pnpm" names npm), and
-    a phrase that names no program it can be sure of gives nothing: under-matching is safe, over-blocking is not.
-    The words left after the command stay in the pattern, so "Never git push --force to main" (the preposition
-    dropped: "git push --force main") never matches a force-push to another branch."""
+def named_commands(rec):
+    """The commands a never-rule saved without applies names in its what, as patterns for scopes._command_match,
+    whether or not the rule holds always: ["git stash"] from "Never run git stash in this repo", ["git stash",
+    "git reset --hard"] from "Never run `git stash` or `git reset --hard`", ["git push main"] from "Never push to
+    main without asking me". Only the forbidden part counts ("Never use npm, use pnpm" names npm), and a phrase that
+    names no program it can be sure of gives nothing: under-matching is safe, over-blocking is not. The words left
+    after the command stay in the pattern, so "Never git push --force to main" (the preposition dropped: "git push
+    --force main") never matches a force-push to another branch."""
     forbidden = _forbidden_part(rec)
     if not forbidden:
         return []
@@ -170,6 +219,72 @@ def implied_commands(rec):
     return found
 
 
+def implied_commands(rec):
+    """The commands a breach of this never-rule saved without applies is counted on (named_commands), and none
+    for a rule with a condition (condition): "Never push to main without asking me" holds only sometimes, and the
+    plugin cannot tell when."""
+    named = named_commands(rec)
+    return [] if not named or condition(rec) else named
+
+
+def _outside_spans(pattern, text):
+    """The first match of pattern in text that is not inside a backticked span, or None."""
+    spans = [m.span() for m in re.finditer(r"`[^`]*`", text)]
+    return next((m for m in pattern.finditer(text) if not any(a < m.end() and m.start() < b for a, b in spans)),
+                None)
+
+
+def condition(rec, root=None):
+    """The qualifier of a never-rule that names a command or path, as written ("without asking me", "unless the
+    schema changed", "on prod", "directly" for a path), or "" for a rule that holds always. It is looked for in the
+    words after the command or path the rule forbids, to the end of its sentence; the clause the forbidden part
+    ends at counts only through its first word ("unless", "while", ", except ..."), so a reason after it ("because
+    ... before") does not."""
+    forbidden = _forbidden_part(rec)
+    if not forbidden:
+        return ""
+    negation, part = forbidden
+    if named_commands(rec):
+        names = "command"
+    elif _named_paths(rec, root):
+        names = "path"
+    else:
+        return ""
+    rest = tidy.body_of(rec["what"])[negation.end():].strip()
+    spans = list(re.finditer(r"`[^`]*`", part))
+    if spans:
+        start = spans[-1].end()
+    elif names == "path":
+        start = path_words(part, root)[-1][0].end()
+    else:  # a command without backticks: from its first word on
+        lead = _LEAD_VERB.match(part)
+        first = re.match(r"\s*\S+", part[lead.end():])
+        start = lead.end() + (first.end() if first else 0)
+    after = rest[start:]
+    sentence_end = _outside_spans(_SENTENCE_END, after)
+    if sentence_end:
+        after = after[:sentence_end.start()]
+    end = _clause_end(after)
+    head, tail = (after[:end.start()], after[end.start():]) if end else (after, "")
+    tail = re.sub(r"^[\s,;:()\u2014-]+", "", tail)
+    found = _QUALIFIER.search(head)
+    if found:
+        return _phrase(after[found.start():])
+    if _QUALIFIER_FIRST.match(tail):
+        return _phrase(tail)
+    if names == "path":
+        found = _PATH_QUALIFIER.search(head)
+        if found:
+            return _phrase(after[found.start():])
+        if _PATH_QUALIFIER.match(tail):
+            return _phrase(tail)
+    return ""
+
+
+def _phrase(text):
+    return " ".join(text.split()).strip(" .,;:!?")
+
+
 # Files a rule names by name alone, with no dot or slash to show it is one.
 KNOWN_FILENAMES = frozenset("""
     Makefile makefile GNUmakefile Dockerfile Containerfile Procfile Gemfile Rakefile Jenkinsfile Vagrantfile Brewfile
@@ -188,9 +303,16 @@ def implied_paths(rec, root=None):
     after under, in, inside, within, into or to; and it is one only when it is in the project (root, by default
     store.project_root()): a folder gives "<folder>/**", a file itself. So a sentence about a path elsewhere, or
     about no path at all ("Never run tests in parallel"), never matches a call. A rule that names a command is
-    about that command (implied_commands), not about the places it mentions."""
+    about that command (implied_commands), not about the places it mentions. A rule with a condition gives
+    nothing ("Never edit src/generated/ directly": see condition)."""
+    found = _named_paths(rec, root)
+    return [] if not found or condition(rec, root) else found
+
+
+def _named_paths(rec, root=None):
+    """The globs of implied_paths, whether or not the rule holds always."""
     forbidden = _forbidden_part(rec)
-    if not forbidden or implied_commands(rec):
+    if not forbidden or named_commands(rec):
         return []
     found = []
     for _, glob in path_words(forbidden[1], root):
@@ -274,7 +396,7 @@ def paths_it_touches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None)
 _FORCE_GLOB = re.compile(r"(?<!\S)--force\*(?!\S)")
 
 
-def _implied_match(rec, tool_name, tool_input):
+def _implied_match(rec, tool_name, tool_input, root=None):
     command = (tool_input or {}).get("command")
     if tool_name != "Bash" or not isinstance(command, str):
         return False
@@ -282,7 +404,7 @@ def _implied_match(rec, tool_name, tool_input):
     patterns = [re.sub(r"(?<!\S)--force(?!\S)", "--force*", p) for p in implied_commands(rec)]
     # -f is the same flag: "-f*" takes "-f" and short options bundled after it ("-fu").
     patterns += [_FORCE_GLOB.sub("-f*", p) for p in patterns if _FORCE_GLOB.search(p)]
-    return any(scopes._command_match(p, command) for p in patterns)
+    return any(scopes._command_match(p, command, root) for p in patterns)
 
 
 def action_matches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None):
@@ -290,13 +412,13 @@ def action_matches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None):
     cwd is where a Bash call runs, for its relative paths."""
     a = rec["applies"]
     if not (a["tools"] or a["paths"]):
-        return (_implied_match(rec, tool_name, tool_input)
+        return (_implied_match(rec, tool_name, tool_input, root)
                 or _implied_path_match(rec, tool_name, tool_input, rel_paths, root, cwd))
     if a["paths"] and not a["tools"]:
         rel_paths = paths_it_touches(rec, tool_name, tool_input, rel_paths, root, cwd)
         if not rel_paths:
             return False
-    matched, _ = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths)
+    matched, _ = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths, root)
     return matched
 
 
@@ -387,17 +509,28 @@ def breach_note(records, said_by_person=False):
 
 
 
+def _and(words):
+    return words[0] if len(words) == 1 else "%s and %s" % (", ".join(words[:-1]), words[-1])
+
+
 def enforced_on(rec, root=None):
-    """One line for whoever saved rec: what a breach of this never-rule is counted on, or that nothing can be.
-    "" for a rule that forbids nothing. root is the project, for implied_paths."""
+    """One line for whoever saved rec: what a breach of this never-rule is counted on (every spelling of a package
+    script: scopes.spellings), that it has a condition and so is only reminded, or that nothing can be counted.
+    "" for a rule that forbids nothing. root is the project, for implied_paths and package.json."""
     if not is_never_rule(rec):
         return ""
     a = rec["applies"]
     if a["tools"] or a["paths"]:
         return "breaches are counted on: %s" % ", ".join(a["tools"] + a["paths"])
+    qualifier = condition(rec, root)
+    if qualifier:
+        tasks = store.implied_tasks(rec)
+        where = "reminded on every prompt about %s" % _and(tasks) if tasks else "reminded at every session start"
+        return "%s; not enforced automatically, the rule has a condition ('%s')" % (where, qualifier)
     implied = implied_commands(rec)
     if implied:
-        return "breaches are counted on: %s (from its what)" % ", ".join("Bash `%s`" % c for c in implied)
+        return "breaches are counted on: %s (from its what)" % ", ".join(
+            "Bash " + ", ".join("`%s`" % s for s in scopes.spellings(c, root)) for c in implied)
     paths = implied_paths(rec, root)
     if paths:
         return "breaches are counted on: %s (from its what)" % ", ".join(paths)

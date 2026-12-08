@@ -9,6 +9,7 @@ Python 3.9+, standard library only.
 import os
 import re
 import fnmatch
+import json
 import shlex
 
 import store
@@ -76,6 +77,8 @@ def glob_match(pattern, path):
     pattern, path = _clean(pattern).lstrip("/").rstrip("/"), _clean(path)
     if not pattern or not path:
         return False
+    if "*" in path:
+        return _globs_overlap(pattern, path)
     regex = _glob_regex(pattern)
     if regex.match(path):
         return True
@@ -86,6 +89,33 @@ def glob_match(pattern, path):
     if not any(ch in pattern for ch in "*?["):
         return path.startswith(pattern.rstrip("/") + "/")
     return False
+
+
+def _fixed_folder(glob):
+    """The folder a glob's literal start names: "wiki" for "wiki/**/*.md", the glob itself when it has no wildcard."""
+    m = re.search(r"[*?\[]", glob)
+    if not m:
+        return glob
+    head = glob[:m.start()]
+    return head.rsplit("/", 1)[0] if "/" in head else ""
+
+
+def _globs_overlap(pattern, written):
+    """A rule's glob against a path a shell command writes that is itself a glob: a folder written whole
+    ("wiki/families/**", "**" for the whole project, from rm -r or find -delete) or a glob kept as written
+    (prettier -w "wiki/**/*.md"). True when some file could be both."""
+    if written == "**":
+        return True
+    folder = written[:-3] if written.endswith("/**") else None
+    if folder is not None and "*" not in folder:
+        if glob_match(pattern, folder):
+            return True
+        fixed = _fixed_folder(pattern)
+        return "/" in pattern and (fixed == folder or fixed.startswith(folder + "/"))
+    if not re.search(r"[*?\[]", pattern):
+        return bool(_glob_regex(written).match(pattern)) or _fixed_folder(written).startswith(pattern + "/")
+    a, b = _fixed_folder(pattern), _fixed_folder(written)
+    return "/" in pattern and (not a or not b or a == b or a.startswith(b + "/") or b.startswith(a + "/"))
 
 
 def relative_path(path, root, cwd=None):
@@ -184,9 +214,10 @@ def past_options(words, position, program):
     return position
 
 
-def _drop_wrappers(words):
+def _drop_wrappers(words, dropped=None):
     """words without leading VAR=value assignments and wrappers, each with its options ("sudo -u root",
-    "env -i", "nice -n 10", "timeout -s KILL 5"), so that the program comes first."""
+    "env -i", "nice -n 10", "timeout -s KILL 5"), so that the program comes first. dropped, a list, gets the name
+    of each wrapper taken off."""
     while words:
         first = os.path.basename(words[0])
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
@@ -194,6 +225,8 @@ def _drop_wrappers(words):
         elif first in _WRAPPERS:
             if first == "command" and len(words) > 1 and words[1] in ("-v", "-V"):
                 break  # "command -v git" asks where git is; it doesn't run it
+            if dropped is not None:
+                dropped.append(first)
             words = words[past_options(words, 1, first):]
             if first == "timeout" and words:
                 words = words[1:]  # the duration
@@ -202,14 +235,86 @@ def _drop_wrappers(words):
     return words
 
 
+_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _substitutions(text):
+    """(the bodies of the command substitutions in text, `...` and $(...), outside single quotes; text with each
+    backquoted span replaced by one placeholder word, so that the tokenizer does not split it)."""
+    bodies, out, i, n, quote = [], [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+            out.append(c)
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "'" and quote is None:
+            quote = "'"
+            out.append(c)
+            i += 1
+        elif c == '"':
+            quote = None if quote == '"' else '"'
+            out.append(c)
+            i += 1
+        elif c == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                out.append(text[i:])
+                break
+            bodies.append(text[i + 1:end])
+            out.append("_")
+            i = end + 1
+        elif text.startswith("$(", i) and not text.startswith("$((", i):
+            depth, j = 0, i + 1
+            while j < n:
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j < n:
+                bodies.append(text[i + 2:j])
+            out.append(text[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return bodies, "".join(out)
+
+
+def _expand(words, variables):
+    """words with $NAME and ${NAME} replaced by what NAME was set to earlier on the line; a word that is only the
+    variable is split as the shell splits it ($cmd set to "git stash" is two words)."""
+    if not variables:
+        return words
+    out = []
+    for word in words:
+        whole = _VARIABLE.fullmatch(word)
+        name = whole and (whole.group(1) or whole.group(2))
+        if name in variables:
+            out.extend(variables[name].split())
+            continue
+        out.append(_VARIABLE.sub(lambda m: variables.get(m.group(1) or m.group(2), m.group(0)), word))
+    return out
+
+
 def simple_commands(command, depth=0):
     """The simple commands of a shell command line, each as a list of words, read the way the shell reads them:
     quotes respected, so text inside a quoted argument is never taken for a command of its own. Leading VAR=value
     assignments and wrappers (sudo, env, time, nohup, xargs...) are dropped with their options, and
-    `bash -c "..."` is looked inside.
+    `bash -c "..."`, `eval "..."`, backquotes and $(...) are looked inside. A backslash-newline joins the lines, as
+    in the shell, and a variable set on the same line ("g=git; $g stash") is read as what it was set to.
     None when the line can't be parsed (unbalanced quotes): such a line matches nothing."""
     if not isinstance(command, str) or depth > 2:
         return None
+    command = command.replace("\\\n", "")
+    bodies, command = _substitutions(command)
     try:
         lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|()")
         lexer.whitespace_split = True
@@ -217,12 +322,21 @@ def simple_commands(command, depth=0):
         tokens = list(lexer)
     except ValueError:
         return None
-    out, words = [], []
+    out, words, variables = [], [], {}
     for token in tokens + [";"]:
         if token in _OPERATORS or (token and set(token) <= set(";&|()")):
+            words = _expand(words, variables)
+            assigns = words[1:] if words[:1] == ["export"] else words
+            if assigns and all(_ASSIGNMENT.match(w) for w in assigns):
+                for w in assigns:
+                    name, value = _ASSIGNMENT.match(w).groups()
+                    variables[name] = value
+                words = []
+                continue
             words = _drop_wrappers(words)
-            if len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c":
-                inner = simple_commands(words[2], depth + 1)
+            shell = len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c"
+            if shell or (len(words) >= 2 and words[0] == "eval"):
+                inner = simple_commands(words[2] if shell else " ".join(words[1:]), depth + 1)
                 if inner:
                     out.extend(inner)
             elif words:
@@ -230,10 +344,228 @@ def simple_commands(command, depth=0):
             words = []
         else:
             words.append(token)
+    for body in bodies:
+        for words in simple_commands(body, depth + 1) or []:
+            if words not in out:
+                out.append(words)
     return out
 
 
-def _command_match(pattern, command):
+# Package scripts: "pnpm db:push", "npm run db:push" and "npx prisma db push" are one command when package.json
+# says "db:push": "prisma db push".
+_RUNNERS = ("pnpm", "npm", "yarn", "bun")
+_LIFECYCLE = frozenset(("test", "start", "stop", "restart"))
+# The runners' own commands: "pnpm install" is no script, even with no package.json to ask.
+_RUNNER_BUILTINS = frozenset("""
+    add audit bin cache ci config create dedupe deploy dlx doctor env exec fetch help i import info init install
+    install-test it link list ll ln login logout ls outdated pack patch patch-commit prune publish rebuild remove rm
+    root run run-script search self-update server setup store uninstall unlink up update upgrade version view why x
+    workspace workspaces pm global licenses owner dist-tag access token team adduser whoami
+""".split()) | _LIFECYCLE
+_EXEC_PROGRAMS = ("npx", "bunx", "pnpx")
+_EXEC_SUBCOMMANDS = {"pnpm": ("exec", "dlx"), "yarn": ("dlx", "exec"), "npm": ("exec", "x"), "bun": ("x",)}
+_EXEC_VALUE_OPTIONS = frozenset(("-p", "--package", "-c", "--call", "-w", "--workspace"))
+_PACKAGE_CACHE = {}
+
+
+def package_scripts(root=None):
+    """{name: command} of the "scripts" in the project's package.json; None when there is no package.json or it
+    can't be read. Read once per hook call (cached by the file's time and size)."""
+    path = os.path.join(root or store.project_root(), "package.json")
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = (path, stat.st_mtime_ns, stat.st_size)
+    if key not in _PACKAGE_CACHE:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            scripts = data.get("scripts") if isinstance(data.get("scripts"), dict) else {}
+            _PACKAGE_CACHE[key] = {k: v for k, v in scripts.items() if isinstance(k, str) and isinstance(v, str)}
+        else:
+            _PACKAGE_CACHE[key] = None
+    return _PACKAGE_CACHE[key]
+
+
+def _exec_target(words):
+    """The command a package runner runs for you: "prisma db push" from "npx --yes prisma db push", "pnpm exec
+    prisma db push", "yarn dlx ...", "bunx ..."; None for any other command."""
+    program = os.path.basename(words[0])
+    if program in _EXEC_PROGRAMS:
+        i = 1
+    elif program in _EXEC_SUBCOMMANDS:
+        i = past_options(words, 1, program)
+        if i >= len(words) or words[i] not in _EXEC_SUBCOMMANDS[program]:
+            return None
+        i += 1
+    else:
+        return None
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "--":
+            i += 1
+            break
+        i += 2 if words[i] in _EXEC_VALUE_OPTIONS else 1
+    return words[i:] or None
+
+
+def _script_call(words, scripts):
+    """(script name, its arguments) when words run a package script: "pnpm db:push", "pnpm run db:push", "npm run
+    db:push", "yarn db:push", "bun run db:push", "pnpm --filter x db:push". With a package.json (scripts not None)
+    only its scripts count; without one, any name that is not the runner's own command."""
+    program = os.path.basename(words[0])
+    if program not in _RUNNERS:
+        return None
+    i = past_options(words, 1, program)
+    if i >= len(words):
+        return None
+    explicit = words[i] in ("run", "run-script")
+    if explicit:
+        i = past_options(words, i + 1, program)
+        if i >= len(words):
+            return None
+    name = words[i]
+    if not explicit and (name in _RUNNER_BUILTINS - _LIFECYCLE or (program == "npm" and name not in _LIFECYCLE)):
+        return None
+    if scripts is not None and name not in scripts:
+        return None
+    return name, list(words[i + 1:])
+
+
+def _package_forms(words, scripts, level=0):
+    """The ways words can be read as one command: as written; what a package runner runs ("npx prisma db push" is
+    also "prisma db push"); and for a script call, the script by its name ("<script>", name) and the first command
+    of the script itself, read the same way once more (a script that calls a script)."""
+    forms = [list(words)]
+    if not words:
+        return forms
+    target = _exec_target(words)
+    if target:
+        forms.append(target)
+    call = _script_call(words, scripts)
+    if call:
+        name, args = call
+        forms.append(["<script>", name] + args)
+        if scripts and level < 2:
+            inner = simple_commands(scripts[name])
+            if inner:
+                for form in _package_forms(inner[0] + args, scripts, level + 1):
+                    if form not in forms:
+                        forms.append(form)
+    return forms
+
+
+def _needs_packages(words_lists):
+    return any(words and os.path.basename(words[0]) in _RUNNERS + _EXEC_PROGRAMS for words in words_lists)
+
+
+def _project_runner(root):
+    for lockfile, runner in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"),
+                             ("bun.lock", "bun")):
+        if os.path.exists(os.path.join(root, lockfile)):
+            return runner
+    return "npm"
+
+
+def spellings(pattern, root=None, level=0):
+    """The ways to run what pattern names, for showing: "pnpm db:push", "pnpm run db:push", and what the script
+    runs, "prisma db push", "pnpm exec prisma db push", "npx prisma db push". [pattern] for a command that is no
+    package script and that no script runs."""
+    words = pattern.split()
+    if not words or not (_needs_packages([words]) or os.path.exists(os.path.join(root or store.project_root(),
+                                                                                    "package.json"))):
+        return [pattern]
+    root = root or store.project_root()
+    scripts = package_scripts(root)
+    out = [pattern]
+
+    def add(text):
+        if text not in out:
+            out.append(text)
+
+    def runs(command, runner):
+        add(command)
+        if os.path.basename(command.split()[0]) in _RUNNERS and level < 1:
+            for text in spellings(command, root, level + 1):  # a script that runs a script
+                add(text)
+        elif os.path.basename(command.split()[0]) not in _RUNNERS + _EXEC_PROGRAMS:
+            add("%s exec %s" % (runner, command) if runner != "bun" else "bunx " + command)
+            add("npx " + command)
+
+    call = _script_call(words, scripts)
+    if call:
+        name, args = call
+        runner = os.path.basename(words[0])
+        add(" ".join([runner, "run", name] + args))
+        if scripts:
+            inner = simple_commands(scripts[name])
+            if inner:
+                runs(" ".join(inner[0] + args), runner)
+        return out
+    if scripts:
+        runner = _project_runner(root)
+        names = [name for name, value in scripts.items() if (simple_commands(value) or [[]])[0] == words]
+        for name in names:
+            add("%s %s" % (runner, name))
+            add("%s run %s" % (runner, name))
+        if names:
+            runs(pattern, runner)
+    return out
+
+
+def _refspec_destination(word):
+    """The branch a git push refspec writes to: main from main, HEAD:main, +main, feature:main, refs/heads/main."""
+    dest = word.lstrip("+").rsplit(":", 1)[-1]
+    return dest[len("refs/heads/"):] if dest.startswith("refs/heads/") else dest
+
+
+def _words_match(pattern_words, words):
+    """One pattern (as words) against one simple command (as words): see _command_match."""
+    lead = []
+    for word in pattern_words:
+        if word.startswith("-"):
+            break
+        lead.append(word)
+    if lead[1:2] == ["push"] and os.path.basename(lead[0]) == "git":
+        lead = lead[:2]  # what follows git push is a remote and refspecs, matched in order: "git push main"
+    rest = pattern_words[len(lead):]
+    if not words or len(words) < len(lead):
+        return False
+    position, program = 0, os.path.basename(words[0])
+    for i, p in enumerate(lead):
+        if i:
+            position = past_options(words, position, program)
+        if position == len(words):
+            return False
+        word = words[position]
+        if not (fnmatch.fnmatchcase(word, p) or (i == 0 and "/" not in p
+                                                   and fnmatch.fnmatchcase(os.path.basename(word), p))):
+            return False
+        position += 1
+    after = words[position:]
+    # git push: a word is a refspec, matched by where it writes to; a leading + on one is a force of its own.
+    push = program == "git" and lead[1:2] == ["push"]
+    options = after + (["--force", "-f"] if push and any(w.startswith("+") and len(w) > 1 for w in after) else [])
+    if not all(any(fnmatch.fnmatchcase(w, p) for w in options) for p in rest if p.startswith("-")):
+        return False
+
+    def same(word, p):
+        return fnmatch.fnmatchcase(word, p) or (push and not word.startswith("-")
+                                                and fnmatch.fnmatchcase(_refspec_destination(word), p))
+
+    for p in (p for p in rest if not p.startswith("-")):
+        while position < len(words) and not same(words[position], p):
+            position += 1
+        if position == len(words):
+            return False
+        position += 1
+    return True
+
+
+def _command_match(pattern, command, root=None):
     """Deterministic match of a pattern like "git push --force*" against a command line. The pattern's leading
     words (the program and its subcommands, up to the first one starting with "-") must be the command's first
     words, in place (the program also by its base name: /usr/bin/git is git), with only options between them:
@@ -242,52 +574,29 @@ def _command_match(pattern, command):
     them: an option (a word starting with "-") anywhere, any other word in order. Each word is a glob
     ("--force*" also takes --force-with-lease, "-f*" takes -f and -fu). So "git push origin main --force" matches
     "git push --force*" and "git push --force* main", and "git push origin main", "git commit -m 'git push
-    --force'", "git log stash" and "echo git push --force" do not. A pattern that is only "*" matches every command."""
+    --force'", "git log stash" and "echo git push --force" do not. A pattern that is only "*" matches every command.
+    For git push a word matches a refspec by its destination (HEAD:main, +main, refs/heads/main are main, and a
+    leading + is --force). A package script is every way to run it, and what it runs, per the package.json at
+    root (by default the project's): "pnpm db:push" also matches "npm run db:push" and "npx prisma db push" when
+    the script is "prisma db push", and the other way round."""
     pattern_words = pattern.split()
     if pattern_words and pattern_words[-1] == "*":
         pattern_words = pattern_words[:-1]
     if not pattern_words:
         return True
-    lead = []
-    for word in pattern_words:
-        if word.startswith("-"):
-            break
-        lead.append(word)
-    rest = pattern_words[len(lead):]
-    for words in simple_commands(command) or []:
-        if len(words) < len(lead):
-            continue
-        ok, position, program = True, 0, os.path.basename(words[0])
-        for i, p in enumerate(lead):
-            if i:
-                position = past_options(words, position, program)
-            if position == len(words):
-                ok = False
-                break
-            word = words[position]
-            if not (fnmatch.fnmatchcase(word, p) or (i == 0 and "/" not in p
-                                                       and fnmatch.fnmatchcase(os.path.basename(word), p))):
-                ok = False
-                break
-            position += 1
-        if not ok:
-            continue
-        after = words[position:]
-        if not all(any(fnmatch.fnmatchcase(w, p) for w in after) for p in rest if p.startswith("-")):
-            continue
-        for p in (p for p in rest if not p.startswith("-")):
-            while position < len(words) and not fnmatch.fnmatchcase(words[position], p):
-                position += 1
-            if position == len(words):
-                ok = False
-                break
-            position += 1
-        if ok:
-            return True
+    commands = simple_commands(command) or []
+    if not commands:
+        return False
+    scripts = package_scripts(root) if _needs_packages([pattern_words] + commands) else None
+    patterns = _package_forms(pattern_words, scripts)
+    for words in commands:
+        for form in _package_forms(words, scripts):
+            if any(_words_match(p, form) for p in patterns):
+                return True
     return False
 
 
-def tool_matches(rec, tool_name, tool_input, rel_paths):
+def tool_matches(rec, tool_name, tool_input, rel_paths, root=None):
     """True when one of the record's applies.tools patterns matches this tool call. "Edit" names a tool;
     "Bash:psql*" a tool and a command; "Edit:src/api/**" a tool and a path."""
     for pattern in rec["applies"]["tools"]:
@@ -297,25 +606,25 @@ def tool_matches(rec, tool_name, tool_input, rel_paths):
         if not sep or not rest.strip() or rest.strip() == "*":
             return True
         command = (tool_input or {}).get("command")
-        if isinstance(command, str) and _command_match(rest, command):
+        if isinstance(command, str) and _command_match(rest, command, root):
             return True
         if any(glob_match(rest.strip(), p) for p in rel_paths):
             return True
     return False
 
 
-def tool_call_matches(rec, tool_name, tool_input, rel_paths):
+def tool_call_matches(rec, tool_name, tool_input, rel_paths, root=None):
     """(True, matching paths) when this tool call is a moment the record is for. With only applies.paths, a
     matching path is enough; with only applies.tools, a matching tool pattern. With both, both must match:
     paths ["dist/**"] and tools ["Edit", "Write"] means editing in dist/, not every edit anywhere."""
     a = rec["applies"]
     hits = paths_match(rec, rel_paths) if a["paths"] else []
     if a["paths"] and a["tools"]:
-        return bool(hits) and tool_matches(rec, tool_name, tool_input, rel_paths), hits
+        return bool(hits) and tool_matches(rec, tool_name, tool_input, rel_paths, root), hits
     if a["paths"]:
         return bool(hits), hits
     if a["tools"]:
-        return tool_matches(rec, tool_name, tool_input, rel_paths), hits
+        return tool_matches(rec, tool_name, tool_input, rel_paths, root), hits
     return False, hits
 
 
@@ -465,15 +774,17 @@ def _shell_tokens(command):
 
 
 def _write_commands(command, depth=0):
-    """[(words, redirection targets written)] for each simple command of a shell command line, the words with
-    leading assignments and wrappers dropped and `bash -c "..."` looked inside. [] when it can't be read."""
+    """[(words, redirection targets written, info)] for each simple command of a shell command line, the words
+    with leading assignments and wrappers dropped and `bash -c "..."` looked inside. info: {"xargs": True when
+    xargs ran it, "fed_by": the words of the command piped into it}. A subshell's "(" and ")" come as (None, "(",
+    {}) and (None, ")", {}). [] when it can't be read."""
     if not isinstance(command, str) or depth > 2:
         return []
     try:
         tokens = _shell_tokens(command)
     except _Unbalanced:
         return []
-    out, words, targets = [], [], []
+    out, words, targets, previous, piped = [], [], [], None, False
     for token in tokens + [("op", ";")]:
         if token[0] == "word":
             words.append(token[1])
@@ -483,13 +794,19 @@ def _write_commands(command, depth=0):
             if (op.startswith((">", "&>")) or op == "<>") and not (op == ">&" and fd) and target:
                 targets.append(target)
         else:
-            words = _drop_wrappers(words)
+            dropped = []
+            words = _drop_wrappers(words, dropped)
             if len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c":
                 out.extend(_write_commands(words[2], depth + 1))
                 if targets:
-                    out.append(([], targets))
+                    out.append(([], targets, {}))
             elif words or targets:
-                out.append((words, targets))
+                out.append((words, targets, {"xargs": "xargs" in dropped, "fed_by": previous if piped else None}))
+            if words:
+                previous = words
+            piped = token[1] in ("|", "|&")
+            if token[1] in ("(", ")"):
+                out.append((None, token[1], {}))
             words, targets = [], []
     return out
 
@@ -519,13 +836,140 @@ def _option_value(words, short, long):
     return None
 
 
-def _files_written(words):
-    """The file words a simple command (program first) changes, from the program and its arguments."""
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _folder_of(word):
+    """word as "<folder>/**", the whole folder it names: for a glob, its fixed folder (wiki/families/*.md is
+    wiki/families/**)."""
+    glob = _GLOB.search(word)
+    if glob:
+        head = word[:glob.start()]
+        word = head.rsplit("/", 1)[0] if "/" in head else "."
+    return word.rstrip("/") + "/**" if word.rstrip("/") else "/**"
+
+
+def _find_starts(words):
+    """The folders find searches: the words after find and its -H/-L/-P options, up to the first expression."""
+    i = 1
+    while i < len(words) and words[i] in ("-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"):
+        i += 1
+    starts = []
+    while i < len(words) and not words[i].startswith("-") and words[i] not in ("(", "!", ")"):
+        starts.append(words[i])
+        i += 1
+    return starts or ["."]
+
+
+_DELETERS = ("rm", "rmdir", "unlink")
+
+
+def _find_written(words):
+    """find ... -delete, find ... -exec rm: every folder it searches, whole."""
+    deletes = "-delete" in words or any(
+        w in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(words)
+        and os.path.basename(words[i + 1]) in _DELETERS for i, w in enumerate(words))
+    return [_folder_of(start) for start in _find_starts(words)] if deletes else []
+
+
+def _fed_paths(fed):
+    """What find or ls feeds into a pipe: its first path, as "<folder>/**"."""
+    program = os.path.basename(fed[0]) if fed else ""
+    if program == "find":
+        return [_folder_of(_find_starts(fed)[0])]
+    if program == "ls":
+        paths = [w for w in fed[1:] if not w.startswith("-")]
+        return [_folder_of(paths[0])] if paths else []
+    return []
+
+
+def _git_written(words):
+    """The files a git command changes in the working tree: checkout -- <paths>, restore <paths> (not --staged
+    alone), clean -f [<paths>] (the whole folder when none)."""
+    i = past_options(words, 1, "git")
+    if i >= len(words):
+        return []
+    sub, args = words[i], words[i + 1:]
+    if sub == "checkout":
+        return args[args.index("--") + 1:] if "--" in args else []
+    if sub == "restore":
+        staged = any(w in ("--staged", "-S") for w in args)
+        if staged and not any(w in ("--worktree", "-W") for w in args):
+            return []
+        return _operands([sub] + args, {"-s", "--source"})
+    if sub == "clean":
+        flags = [w for w in args if w.startswith("-") and w != "--"]
+        short = "".join(w[1:] for w in flags if not w.startswith("--"))
+        if not ("f" in short or "--force" in flags) or "n" in short or "--dry-run" in flags:
+            return []
+        return _operands([sub] + args, {"-e", "--exclude"}) or ["**"]
+    return []
+
+
+# Formatters that write the files they are given: {(program, subcommand): (an option that makes it write, or None
+# when it writes by default; options that make it only check; options that take a value)}.
+_PRETTIER_VALUES = {"--config", "--ignore-path", "--plugin", "--parser", "--stdin-filepath", "--cache-location",
+                    "--cache-strategy", "--log-level", "--config-precedence", "--end-of-line", "--trailing-comma",
+                    "--print-width", "--tab-width", "--arrow-parens", "--prose-wrap", "--quote-props",
+                    "--embedded-language-formatting", "--html-whitespace-sensitivity", "--object-wrap"}
+_ESLINT_VALUES = {"-c", "--config", "--ext", "--rule", "-f", "--format", "-o", "--output-file", "--parser",
+                  "--parser-options", "--plugin", "--ignore-path", "--ignore-pattern", "--rulesdir",
+                  "--resolve-plugins-relative-to", "--cache-location", "--cache-strategy", "--max-warnings", "--env",
+                  "--global", "--fix-type"}
+_BIOME_WRITE = {"--write", "--apply", "--apply-unsafe", "--fix", "--unsafe"}
+_BIOME_VALUES = {"--config-path", "--max-diagnostics", "--stdin-file-path", "--vcs-root", "--log-level",
+                 "--log-kind", "--colors", "--diagnostic-level", "--reporter"}
+_BLACK_VALUES = {"-l", "--line-length", "-t", "--target-version", "--config", "--include", "--exclude",
+                 "--extend-exclude", "--force-exclude", "--stdin-filename", "-W", "--workers", "--required-version",
+                 "--python-cell-magics"}
+_RUFF_VALUES = {"--config", "--line-length", "--target-version", "--exclude", "--extend-exclude", "--select",
+                "--ignore", "--extend-select", "--stdin-filename", "--cache-dir", "--output-format", "-o",
+                "--output-file", "--range"}
+_FORMATTERS = {
+    ("prettier", None): ({"--write", "-w"}, {"--check", "-c", "--list-different", "-l"}, _PRETTIER_VALUES),
+    ("eslint", None): ({"--fix"}, set(), _ESLINT_VALUES),
+    ("biome", "format"): (_BIOME_WRITE, set(), _BIOME_VALUES),
+    ("biome", "check"): (_BIOME_WRITE, set(), _BIOME_VALUES),
+    ("biome", "lint"): (_BIOME_WRITE, set(), _BIOME_VALUES),
+    ("black", None): (None, {"--check", "--diff"}, _BLACK_VALUES),
+    ("ruff", "format"): (None, {"--check", "--diff"}, _RUFF_VALUES),
+    ("ruff", "check"): ({"--fix"}, {"--diff"}, _RUFF_VALUES),
+    ("gofmt", None): ({"-w"}, set(), {"-r"}),
+    ("rustfmt", None): (None, {"--check"}, {"--edition", "--config-path", "--config", "--emit", "--color",
+                                            "--style-edition"}),
+}
+
+
+def _formatter_written(words):
+    program = os.path.basename(words[0])
+    sub = words[1] if len(words) > 1 and (program, words[1]) in _FORMATTERS else None
+    spec = _FORMATTERS.get((program, sub))
+    if not spec:
+        return []
+    writes, checks, values = spec
+    if writes and not any(w in writes or w.split("=", 1)[0] in writes for w in words):
+        return []
+    if any(w in checks for w in words):
+        return []
+    return [w for w in _operands(words[1:] if sub else words, values) if w]
+
+
+def _files_written(words, info=None):
+    """The file words a simple command (program first) changes, from the program and its arguments. Run by xargs
+    and fed by find or ls (find wiki | xargs rm), the folder they list, whole."""
     program = os.path.basename(words[0]) if words else ""
     if program == "dd":
         return [w[3:] for w in words[1:] if w.startswith("of=")]
+    if program == "git":
+        return _git_written(words)
+    if program == "find":
+        return _find_written(words)
+    if (program, words[1] if len(words) > 1 else None) in _FORMATTERS or (program, None) in _FORMATTERS:
+        return _formatter_written(words)
     if program not in _WRITERS:
         return []
+    if info and info.get("xargs") and program in _DELETERS:
+        return [w for w in _operands(words, _WRITERS[program]) if w and w != "{}"] + _fed_paths(info.get("fed_by"))
     if program == "sed":
         in_place = [i for i, w in enumerate(words) if re.match(r"^-[A-Za-z]*i", w) or w.startswith("--in-place")]
         if not in_place:
@@ -551,16 +995,40 @@ def _files_written(words):
     return operands
 
 
+def _cd(here, words):
+    """Where `cd <dir>` leaves the shell, from here; None when it can't be told (cd alone, cd -, cd ~, a variable)."""
+    args = [w for w in words[1:] if not w.startswith("-") or w == "-"]
+    if not args or args[0] == "-" or args[0].startswith("~") or "$" in args[0]:
+        return None
+    if os.path.isabs(args[0]):
+        return args[0]
+    return os.path.join(here, args[0]) if here else None
+
+
 def written_paths_in_command(command, root, cwd=None):
     """The project-relative paths a shell command writes: the targets of > and >> (not 2>&1, not /dev/null or
-    anything else outside the project), the file arguments of sed -i, tee, touch, truncate, chmod, chown, rm, and
-    the target of cp and mv (and the files mv moves away). A command that only reads (cat, grep, ls, git diff,
-    sed without -i) writes nothing. Quotes are respected: grep ">" f writes nothing, echo x>>f writes f. [] for a
-    command that can't be parsed (an unclosed quote)."""
-    found = []
-    for words, targets in _write_commands(command):
-        for word in targets + _files_written(words):
-            rel = relative_path(word.rstrip("/") or word, root, cwd)
+    anything else outside the project), the file arguments of sed -i, tee, touch, truncate, chmod, chown, rm, the
+    target of cp and mv (and the files mv moves away), git checkout -- / restore / clean -f, a formatter that
+    writes (prettier --write, eslint --fix, black, ruff format, gofmt -w, rustfmt, biome --write), and the folder
+    find -delete, find -exec rm or find/ls | xargs rm empties ("<folder>/**"; "**" for the whole project). A
+    relative path is read from where `cd` left the shell on that line. A command that only reads (cat, grep, ls,
+    git diff, sed without -i, prettier --check) writes nothing. Quotes are respected: grep ">" f writes nothing,
+    echo x>>f writes f. [] for a command that can't be parsed (an unclosed quote)."""
+    found, here, stack = [], cwd or root, []
+    for words, targets, info in _write_commands(command):
+        if words is None:
+            if targets == "(":
+                stack.append(here)
+            elif stack:
+                here = stack.pop()
+            continue
+        if words and words[0] == "cd":
+            here = _cd(here, words)
+            continue
+        for word in targets + _files_written(words, info):
+            if here is None and not os.path.isabs(word):
+                continue
+            rel = relative_path(word.rstrip("/") or word, root, here)
             if rel and rel not in found:
                 found.append(rel)
     return found
