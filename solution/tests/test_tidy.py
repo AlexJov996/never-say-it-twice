@@ -172,6 +172,21 @@ class TidyReportTest(TidyCase):
         self.assertIn("   new: - Keep handlers thin and move logic into services.", out)
         self.assertIn("CLAUDE.md is 163 lines (over 150)", out)
 
+    def test_a_long_line_is_split_at_sentence_ends_only_and_keeps_its_markup(self):
+        line = ("- **Family tree:** the Jovanović branch was checked by Krsta G. Petrović and Radovan S. Marković "
+                "in 2024. **Never** edit `wiki/families/*.md` by hand. Use the admin panel, it keeps every line byte "
+                "for byte. Ask Krsta G. or Radovan S. before changing a name")
+        self.assertGreater(len(line), 200)
+        self.claude_md("# x\n\n" + line + "\n")
+        out = self.report()
+        self.assertIn("   old: %s\n"
+                      "   new: - **Family tree:** the Jovanović branch was checked by Krsta G. Petrović and Radovan S. "
+                      "Marković in 2024.\n"
+                      "   new: - **Never** edit `wiki/families/*.md` by hand.\n"
+                      "   new: - Use the admin panel, it keeps every line byte for byte.\n"
+                      "   new: - Ask Krsta G. or Radovan S. before changing a name\n" % line, out)
+
+
     def test_dead_pointer_with_a_rename_from_git(self):
         git(self.root, "init", "-q", "-b", "main")
         commit(self.root, "Makefile", "test:\n\techo t\n")
@@ -276,6 +291,41 @@ class PromptInstructionTest(TidyCase):
         self.assertIn("--propose", say("make that permanent in CLAUDE.md"))
         self.assertIn("never add a second line that says otherwise", say("add it to the project instructions for good"))
         self.assertNotIn("--propose", say("run the tests"))
+
+
+class SplitLineTest(unittest.TestCase):
+    def assert_kept(self, line, parts):
+        prefix = tidy._PREFIX.match(line)
+        prefix = prefix.group(1) if prefix else ""
+        for part in parts:
+            self.assertTrue(part.startswith(prefix), part)
+        self.assertEqual(" ".join(p[len(prefix):] for p in parts).split(), line[len(prefix):].split())
+
+    def test_every_split_keeps_the_text_exactly(self):
+        for line in (
+            "- Keep `__init__.py` files empty. Put **all** logic in modules, e.g. Services. Run `make test` first!",
+            "1. Ask Dr. Smith or Prof. Jones. Then ask Mr. Brown, etc. Never skip it.",
+            "Napomena: npr. Petar P. Petrović zna. Pitaj njega. Шта даље? Ништа.",
+            "* Use the U.S. region. Talk to J. R. R. Tolkien first. ¿Por qué? Porque sí.",
+            "Edit config.py. Then restart",
+        ):
+            with self.subTest(line):
+                self.assert_kept(line, tidy.split_line(line))
+
+    def test_where_it_splits(self):
+        cases = {
+            "- Keep `__init__.py` files empty. Put **all** logic in modules.":
+                ["- Keep `__init__.py` files empty.", "- Put **all** logic in modules."],
+            "Ask Dr. Smith, e.g. Monday. Then ask Krsta G. Petrović. Done":
+                ["Ask Dr. Smith, e.g. Monday.", "Then ask Krsta G. Petrović.", "Done"],
+            "Pitaj npr. Marka. Шта даље? Ништа.": ["Pitaj npr. Marka.", "Шта даље?", "Ништа."],
+            "- **Never do this. Always do that.** Then Z.": ["- **Never do this. Always do that.**", "- Then Z."],
+            "Run `make a. Then b` now. Next": ["Run `make a. Then b` now.", "Next"],
+            "One sentence, no end": ["One sentence, no end"],
+        }
+        for line, parts in cases.items():
+            with self.subTest(line):
+                self.assertEqual(tidy.split_line(line), parts)
 
 
 if __name__ == "__main__":

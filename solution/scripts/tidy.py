@@ -72,6 +72,55 @@ def body_of(text):
     return body.rstrip(" .")
 
 
+# Words a full stop follows without ending the sentence: titles, Latin and common abbreviations, months, and the same
+# in Serbian, German, Spanish and French. A single letter ("Krsta G.") and dotted letters ("e.g.", "U.S.") never
+# end one either.
+_ABBREVIATIONS = frozenset("""
+    mr mrs ms dr prof st jr sr vs etc al approx incl excl no nr fig vol ch sec dept est inc ltd co corp ref resp
+    jan feb mar apr jun jul aug sep sept oct nov dec mon tue wed thu fri sat sun
+    npr tj itd itsl sl br str dipl ing gosp gđa gđica mr
+    bzw usw ca evtl ggf vgl inkl nr hr fr
+    sra srta pág ej aprox
+    env mme mlle cf
+""".split())
+_OPENERS = "*_`\"'“‘«([¿¡"
+
+
+def _ends_sentence(text, punct_start, next_start):
+    """Whether the . ! ? at punct_start ends a sentence, the next one starting at next_start."""
+    rest = text[next_start:].lstrip(_OPENERS)
+    if not rest or not (rest[0].isupper() or text[next_start] == "`"):
+        return False
+    if text[punct_start] == ".":
+        word = re.search(r"(\S*)$", text[:punct_start]).group(1).lstrip(_OPENERS)
+        if len(word) == 1 and word.isalpha():
+            return False  # an initial: Krsta G. Petrović
+        if re.match(r"^(?:\w\.)+\w$", word):
+            return False  # e.g. / U.S. / z.B.
+        if word.lower() in _ABBREVIATIONS:
+            return False
+    before = text[:next_start]
+    # Not inside a code span or bold / underline emphasis that is still open.
+    return before.count("`") % 2 == 0 and before.count("**") % 2 == 0 and before.count("__") % 2 == 0
+
+
+def split_line(line):
+    """The line cut into its sentences, each with the line's list marker, the text of each exactly as written
+    (emphasis, code, its own final punctuation). Cuts only where a sentence surely ends: after . ! ? (and any
+    closing ** ` ) " ') and before a capital of any script; never after an initial or an abbreviation, never inside
+    `code` or **bold**."""
+    prefix = _PREFIX.match(line)
+    prefix = prefix.group(1) if prefix else ""
+    content = line[len(prefix):].strip()
+    parts, start = [], 0
+    for m in re.finditer(r"[.!?]+[*_`)\]\"'”’»]*(\s+)", content):
+        if _ends_sentence(content, m.start(), m.end()):
+            parts.append(content[start:m.start(1)])
+            start = m.end()
+    parts.append(content[start:])
+    return [prefix + p for p in parts if p.strip()]
+
+
 def rule_lines(rel, lines):
     """The prose lines of a markdown file that can state a rule: not headings, code, comments, tables or blanks."""
     out, in_fence, in_comment = [], False, False
@@ -239,11 +288,10 @@ def claude_md_findings(root, records, files):
     for rel_file, text in files:
         for number, line in enumerate(text, 1):
             if len(line) > MAX_LINE and (rel_file, number) not in taken and not line.lstrip().startswith(("|", "```")):
-                parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-Z`])", body_of(line) + ".") if p.strip()]
-                prefix = _PREFIX.match(line)
+                parts = split_line(line)
                 new = None
                 if len(parts) > 1 and all(len(p) <= MAX_LINE for p in parts):
-                    new = "\n".join((prefix.group(1) if prefix else "") + p for p in parts)
+                    new = "\n".join(parts)
                 out.append(Finding("long-line", "%s line %d is %d characters (over %d): %s." % (
                     rel_file, number, len(line), MAX_LINE, "split it" if new else "shorten it"),
                     (rel_file, number, line, new) if new else None))
