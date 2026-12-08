@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="440" viewBox="0 0 1600 440" role="img" aria-label="Session 1 on Monday: you state a decision with its reason and Claude saves it. The record in .claude/memory/records/ keeps what, why, who and until. Session 2 on Thursday, in a new chat: Claude answers from the record, naming the day and the reason.">
+  <rect width="1600" height="440" rx="28" fill="#F6F1E7"/>
+
+  <g fill="none" stroke="#1F2A30" stroke-width="4">
+    <rect x="40" y="32" width="460" height="376" rx="20"/>
+    <rect x="570" y="32" width="460" height="376" rx="20"/>
+    <rect x="1100" y="32" width="460" height="376" rx="20"/>
+  </g>
+  <g stroke="#1F2A30" stroke-width="3">
+    <line x1="40" y1="98" x2="500" y2="98"/>
+    <line x1="570" y1="98" x2="1030" y2="98"/>
+    <line x1="1100" y1="98" x2="1560" y2="98"/>
+  </g>
+
+  <!-- arrows -->
+  <g fill="none" stroke="#3F7D80" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 512 220 H 556 M 544 208 L 558 220 L 544 232"/>
+    <path d="M 1042 220 H 1086 M 1074 208 L 1088 220 L 1074 232"/>
+  </g>
+
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <!-- Session 1 -->
+    <text x="68" y="76" font-size="24" font-weight="700" fill="#1F2A30">Session 1 · Monday</text>
+    <text x="68" y="130" font-size="16" font-weight="700" fill="#4A555B">You</text>
+    <rect x="68" y="140" width="404" height="100" rx="14" fill="none" stroke="#1F2A30" stroke-width="3"/>
+    <g font-size="19" fill="#1F2A30">
+      <text x="86" y="170">From now on, prices are integer cents,</text>
+      <text x="86" y="196">never floats: float rounding broke the</text>
+      <text x="86" y="222">invoice totals last quarter.</text>
+    </g>
+    <text x="68" y="272" font-size="16" font-weight="700" fill="#3F7D80">Claude</text>
+    <rect x="68" y="282" width="404" height="76" rx="14" fill="none" stroke="#3F7D80" stroke-width="3"/>
+    <g font-size="19" fill="#1F2A30">
+      <text x="86" y="312">Saved as <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">dec-20261207-c219cc</tspan>:</text>
+      <text x="86" y="338">prices as integer cents, and why.</text>
+    </g>
+
+    <!-- Session 2 -->
+    <text x="1128" y="76" font-size="24" font-weight="700" fill="#1F2A30">Session 2 · Thursday, new chat</text>
+    <text x="1128" y="130" font-size="16" font-weight="700" fill="#4A555B">You</text>
+    <rect x="1128" y="140" width="404" height="74" rx="14" fill="none" stroke="#1F2A30" stroke-width="3"/>
+    <g font-size="19" fill="#1F2A30">
+      <text x="1146" y="170">How should I store the price on</text>
+      <text x="1146" y="196">the new Discount model?</text>
+    </g>
+    <text x="1128" y="246" font-size="16" font-weight="700" fill="#3F7D80">Claude</text>
+    <rect x="1128" y="256" width="404" height="128" rx="14" fill="none" stroke="#3F7D80" stroke-width="3"/>
+    <g font-size="19" fill="#1F2A30">
+      <text x="1146" y="286">As integer cents, never a float.</text>
+      <text x="1146" y="312">You decided that on <tspan font-weight="700">Monday</tspan>,</text>
+      <text x="1146" y="338">because <tspan font-weight="700">float rounding broke</tspan></text>
+      <text x="1146" y="364"><tspan font-weight="700">the invoice totals</tspan>.</text>
+    </g>
+  </g>
+
+  <!-- the record -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">
+    <text x="598" y="75" font-size="22" font-weight="700" fill="#3F7D80">.claude/memory/records/</text>
+    <text x="598" y="140" font-size="20" font-weight="700" fill="#1F2A30">dec-20261207-c219cc.md</text>
+    <g font-size="18">
+      <text x="598" y="184" fill="#3F7D80">what:</text>
+      <text x="676" y="184" fill="#1F2A30">"Store prices as integer</text>
+      <text x="676" y="210" fill="#1F2A30"> cents, never floats."</text>
+      <text x="598" y="248" fill="#3F7D80">why:</text>
+      <text x="676" y="248" fill="#1F2A30">"Float rounding broke</text>
+      <text x="676" y="274" fill="#1F2A30"> the invoice totals."</text>
+      <text x="598" y="312" fill="#3F7D80">who:</text>
+      <text x="676" y="312" fill="#1F2A30">person</text>
+      <text x="598" y="350" fill="#3F7D80">until:</text>
+      <text x="676" y="350" fill="#1F2A30">never</text>
+    </g>
+  </g>
+</svg>
