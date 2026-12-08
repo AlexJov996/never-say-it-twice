@@ -121,8 +121,43 @@ def split_line(line):
     return [prefix + p for p in parts if p.strip()]
 
 
+_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?$")
+
+
+def is_row(text):
+    """A markdown table row: | Package manager | pnpm |."""
+    stripped = (text or "").strip()
+    return stripped.startswith("|") and stripped.count("|") >= 2 and not _TABLE_SEPARATOR.match(stripped)
+
+
+def row_body(text):
+    """A table row said as a statement: "Package manager: pnpm" from | Package manager | pnpm |."""
+    cells = [c.strip() for c in re.split(r"(?<!\\)\|", text.strip().strip("|"))]
+    cells = [c for c in cells if c]
+    if not cells:
+        return ""
+    return body_of(cells[0] + (": " + ", ".join(cells[1:]) if len(cells) > 1 else ""))
+
+
+def _first_cell(text):
+    return row_body(text).split(":", 1)[0].strip().lower()
+
+
+def comparable(lines, a, b):
+    """Whether two rule lines of one file (Line tuples, lines the file's text) can repeat or contradict each other.
+    Rows of one table list things side by side ("npm | dropped", "pnpm | in use"), so they are only compared when
+    they are about the same thing, their first cell ("Package manager | pnpm" and "Package manager | bun")."""
+    if not (is_row(a.text) and is_row(b.text)):
+        return True
+    low, high = sorted((a.number, b.number))
+    if not all(n - 1 < len(lines) and lines[n - 1].strip().startswith("|") for n in range(low, high + 1)):
+        return True
+    return _first_cell(a.text) == _first_cell(b.text)
+
+
 def rule_lines(rel, lines):
-    """The prose lines of a markdown file that can state a rule: not headings, code, comments, tables or blanks."""
+    """The lines of a markdown file that can state a rule: prose lines and table data rows (said as "first cell:
+    other cells"), not headings, code, comments, table headers and separators, or blanks."""
     out, in_fence, in_comment = [], False, False
     for number, text in enumerate(lines, 1):
         stripped = text.strip()
@@ -134,7 +169,13 @@ def rule_lines(rel, lines):
         if in_comment or stripped.startswith("<!--"):
             in_comment = "-->" not in stripped
             continue
-        if not stripped or stripped.startswith(("#", "|", ">", "<")) or re.match(r"^[-=*_]{3,}$", stripped):
+        if stripped.startswith("|"):
+            header = number < len(lines) and _TABLE_SEPARATOR.match(lines[number].strip())
+            body = row_body(text) if is_row(text) and not header else ""
+            if len(body.split()) >= 2:
+                out.append(Line(rel, number, text, body))
+            continue
+        if not stripped or stripped.startswith(("#", ">", "<")) or re.match(r"^[-=*_]{3,}$", stripped):
             continue
         body = body_of(text)
         if len(body.split()) >= 2:
@@ -188,7 +229,12 @@ def _swap(line, a, b):
 def replacement(old_line, new_text):
     """The line to put in place of old_line so that it says what new_text says. A different choice among
     alternatives is a one-word swap ("- Use yarn to install" -> "- Use pnpm to install"); otherwise the new text
-    takes the old line's list marker and full stop."""
+    takes the old line's list marker and full stop. A table row is only ever replaced by a row: the swapped one,
+    or new_text when that is a row itself; else None (the person edits the row)."""
+    if is_row(old_line) and is_row(new_text):
+        return new_text.strip()
+    if is_row(new_text):
+        new_text = row_body(new_text)
     old_choices, new_choices = store.choices(old_line), store.choices(new_text)
     for index in set(old_choices) & set(new_choices):
         old_chosen, new_chosen = old_choices[index][0], new_choices[index][0]
@@ -196,6 +242,8 @@ def replacement(old_line, new_text):
             swapped = _swap(old_line, next(iter(old_chosen)), next(iter(new_chosen)))
             if store.choice_relation(swapped, new_text) != "conflict" and polarity(swapped) == polarity(new_text):
                 return swapped
+    if is_row(old_line):
+        return None
     prefix = _PREFIX.match(old_line)
     text = new_text.strip().rstrip(".")
     return (prefix.group(1) if prefix else "") + text + ("." if old_line.rstrip().endswith(".") else "")
@@ -250,9 +298,10 @@ def claude_md_findings(root, records, files):
             taken.add((line.file, line.number))
             if rel == "contradiction":
                 new = replacement(line.text, rec["what"])
-                out.append(Finding("contradiction", "%s line %d contradicts record %s %s (%s, %s)." % (
+                out.append(Finding("contradiction", "%s line %d contradicts record %s %s (%s, %s)%s." % (
                     line.file, line.number, rec["id"], _quote(rec["what"], 60), rec["source"]["who"],
-                    rec["source"]["when"][:10]), (line.file, line.number, line.text, new)))
+                    rec["source"]["when"][:10], "" if new else ": change the row %s to say so" % _quote(line.text)),
+                    (line.file, line.number, line.text, new) if new else None))
             elif scopes.is_scoped(rec):
                 # a rule for some folders or commands, stated for the whole project: the record already brings
                 # it back where it applies
@@ -266,6 +315,8 @@ def claude_md_findings(root, records, files):
     for i, a in enumerate(lines):
         for b in lines[i + 1:]:
             if (b.file, b.number) in taken or (a.file, a.number) in taken:
+                continue
+            if a.file == b.file and not comparable(dict(files)[a.file], a, b):
                 continue
             rel = relation(a.body, b.body)
             if rel == "duplicate":
@@ -450,7 +501,11 @@ def propose(root, new_line):
                 return "\n".join(["%s line %d already says this: no change needed." % (rel, line.number),
                                   "   old: %s" % line.text])
             if rel_kind == "contradiction":
-                new = replacement(line.text, new_line) if not _PREFIX.match(new_line) else new_line
+                new = new_line if _PREFIX.match(new_line) and not is_row(line.text) else replacement(line.text,
+                                                                                                    new_line)
+                if new is None:
+                    return "\n".join(["%s line %d is a table row that says otherwise: change that row to say it, "
+                                      "do not add a second line:" % (rel, line.number), "   old: %s" % line.text])
                 return "\n".join(["Replace the line it contradicts; do not add a second one:"]
                                  + render_proposal((rel, line.number, line.text, new)))
     rel, lines = files[0]

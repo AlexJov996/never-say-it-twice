@@ -328,5 +328,79 @@ class SplitLineTest(unittest.TestCase):
                 self.assertEqual(tidy.split_line(line), parts)
 
 
+STACK_MD = """# Acme web
+
+## Stack
+| Area | Choice |
+|------|--------|
+| Package manager | pnpm |
+| Tests | vitest |
+
+- Never commit directly to main; open a pull request.
+"""
+
+
+class TableRowTest(TidyCase):
+    """A CLAUDE.md that states its choices in a table: each data row is a statement like a prose line."""
+
+    def test_rows_are_rule_lines_but_header_and_separator_are_not(self):
+        lines = tidy.rule_lines("CLAUDE.md", STACK_MD.splitlines())
+        self.assertEqual([(l.number, l.body) for l in lines],
+                         [(6, "Package manager: pnpm"), (7, "Tests: vitest"),
+                          (9, "Never commit directly to main; open a pull request")])
+
+    def test_a_row_that_contradicts_a_record_is_proposed_for_replacement_as_a_row(self):
+        self.claude_md(STACK_MD)
+        rec = self.decide("We use bun")
+        out = self.report()
+        self.assertIn("CLAUDE.md line 6 contradicts record %s" % rec["id"], out)
+        self.assertIn("   old: | Package manager | pnpm |\n   new: | Package manager | bun |", out)
+
+    def test_a_row_that_cannot_be_swapped_word_for_word_gets_no_prose_in_its_place(self):
+        self.claude_md(STACK_MD)
+        rec = self.decide("Use bun, never pnpm or npm, for every package")
+        out = self.report()
+        self.assertIn("CLAUDE.md line 6 contradicts record %s" % rec["id"], out)
+        self.assertNotIn("new: - ", out)
+        self.assertNotIn("new: Use bun", out)
+
+    def test_appending_a_contradicting_row_is_refused(self):
+        path = self.claude_md(STACK_MD)
+        out = self.pre("Edit", {"file_path": path, "old_string": "| Tests | vitest |\n",
+                                "new_string": "| Tests | vitest |\n| Package manager | bun |\n"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn('line 6 says otherwise and would stay: "| Package manager | pnpm |"',
+                      out["permissionDecisionReason"])
+        self.assertIn('edit it from "| Package manager | pnpm |" to "| Package manager | bun |"',
+                      out["permissionDecisionReason"])
+
+    def test_appending_a_contradicting_prose_line_is_refused_with_the_row_to_change(self):
+        path = self.claude_md(STACK_MD)
+        out = self.pre("Edit", {"file_path": path, "old_string": "- Never commit",
+                                "new_string": "- Use bun to install dependencies.\n- Never commit"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn('edit it from "| Package manager | pnpm |" to "| Package manager | bun |"',
+                      out["permissionDecisionReason"])
+
+    def test_changing_the_row_is_fine(self):
+        path = self.claude_md(STACK_MD)
+        self.assertEqual(self.pre("Edit", {"file_path": path, "old_string": "| Package manager | pnpm |",
+                                           "new_string": "| Package manager | bun |"}), {})
+
+    def test_propose_replaces_the_row(self):
+        self.claude_md(STACK_MD)
+        proc = run_hook("tidy.py", {}, self.root, ["--propose"], stdin="- Use bun to install dependencies.")
+        self.assertIn("   old: | Package manager | pnpm |\n   new: | Package manager | bun |", proc.stdout)
+
+    def test_rows_of_one_table_are_compared_only_when_their_first_cell_is_the_same(self):
+        tools = "# x\n\n| Tool | Status |\n|---|---|\n| npm | dropped in 2025 |\n| pnpm | in use |\n"
+        path = self.claude_md(tools)
+        self.assertNotIn("contradicts", self.report())
+        self.assertEqual(self.pre("Edit", {"file_path": path, "old_string": "| pnpm | in use |\n",
+                                           "new_string": "| pnpm | in use |\n| bun | on trial |\n"}), {})
+        self.claude_md(STACK_MD.replace("| Tests | vitest |", "| Package manager | bun |"))
+        self.assertIn("CLAUDE.md line 6 contradicts CLAUDE.md line 7", self.report())
+
+
 if __name__ == "__main__":
     unittest.main()

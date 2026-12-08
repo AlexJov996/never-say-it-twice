@@ -139,11 +139,26 @@ def guard_claude_md(hook_input):
     after_texts = {line.text.strip() for line in new_lines}
     added = [line for line in new_lines if line.text.strip() not in before_texts]
     staying = [line for line in old_lines if line.text.strip() in after_texts]
+    after_lines = after.splitlines()
     for new in added:
         for old in staying:
+            # old's number is in the file before the edit; the rows between them are checked in the file after it
+            moved = old._replace(number=next((line.number for line in new_lines if line.text == old.text), old.number))
+            if not tidy.comparable(after_lines, new, moved):
+                continue
             rel_kind = tidy.relation(new.body, old.body)
             if rel_kind == "contradiction":
-                replacement = new.text.strip() if tidy._PREFIX.match(new.text) else tidy.replacement(old.text, new.body)
+                if tidy.is_row(old.text) or tidy.is_row(new.text):
+                    replacement = tidy.replacement(old.text, new.text if tidy.is_row(new.text) else new.body)
+                else:
+                    replacement = new.text.strip() if tidy._PREFIX.match(new.text) else tidy.replacement(old.text,
+                                                                                                        new.body)
+                if replacement is None:
+                    return decision("deny", (
+                        'never-say-it-twice: this adds "%s" to %s, but line %d, a table row, says otherwise and '
+                        'would stay: "%s". Change that row to say it instead of adding a second line. Show the '
+                        "person the old and the new row if they haven't seen them."
+                    ) % (new.text.strip(), rel, old.number, old.text.strip()))
                 return decision("deny", (
                     'never-say-it-twice: this adds "%s" to %s, but line %d says otherwise and would stay: "%s". '
                     "Replace that line instead of adding a second one: edit it from \"%s\" to \"%s\". Show the "

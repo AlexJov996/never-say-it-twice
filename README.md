@@ -34,7 +34,8 @@ again.
 old one, also when it picks something different (yarn → pnpm, jest → vitest), and you are told in one line what
 replaced what. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates, contradictions and overlong
 lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule is replaced, not appended
-next to the one it contradicts. `CLAUDE.md` is never changed without you.
+next to the one it contradicts. A table row counts like a line ("| Package manager | pnpm |" against "We use bun"),
+and is only ever replaced by a row. `CLAUDE.md` is never changed without you.
 
 **Stops a rule being broken again.** When a call goes through that a "never" or "don't" rule forbids (matched by
 code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
