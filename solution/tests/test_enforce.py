@@ -99,7 +99,8 @@ class ForcePushTest(EnforceCase):
         self.force_push_rule(enforce="block")
         for command in ("git push --force", "git push origin main --force", "git push --force-with-lease",
                         "cd repo && git push -f", "GIT_SSH=x git push --force", "sudo git push -f origin",
-                        "bash -c 'git push --force'", "/usr/bin/git push --force", "git status; git push -f"):
+                        "bash -c 'git push --force'", "/usr/bin/git push --force", "git status; git push -f",
+                        "git -C repo push --force", "git --no-pager push -f", "sudo -u deploy git push --force"):
             with self.subTest(command=command):
                 self.assertEqual(self.before("Bash", {"command": command}).get("permissionDecision"), "deny")
 
@@ -219,6 +220,44 @@ class UnscopedNeverRuleTest(EnforceCase):
         self.assertEqual(self.rule(rec)["breaches"], 0)
 
 
+class OptionsBeforeTheSubcommandTest(EnforceCase):
+    """Options between the program and its subcommand, or around a wrapper, are not a way past a rule:
+    "git -C . stash list" is "git stash list"."""
+
+    SPELLINGS = ("git -C . stash list", "git --no-pager stash list", "git -c core.pager=cat stash",
+                 "git --git-dir .git --work-tree . stash pop", "git --git-dir=.git stash", "/usr/bin/git -C. stash",
+                 "sudo -u root git stash", "env -i git stash", "nice -n 10 git -C . stash",
+                 "timeout -s KILL 30 git stash", "bash -c 'git -C . stash list'", "cd x && git -P stash show")
+    LOOK_ALIKES = ("git log stash", "git -C stash status", "git -c user.name=stash commit -m x",
+                   "git --no-pager log --grep=stash", "git commit -m 'git -C . stash'", "echo git -C . stash",
+                   "command -v git", "git -C . status")
+
+    def stash_rule(self, **kw):
+        return self.add("Never run git stash", kind="rule", tools=["Bash:git stash*"], **kw)
+
+    def test_each_spelling_counts_a_breach(self):
+        rec = self.stash_rule()
+        self.after("Bash", {"command": "git -C . stash list"})
+        self.after("Bash", {"command": "sudo -u root git --no-pager stash"})
+        self.assertEqual((self.rule(rec)["breaches"], self.rule(rec)["enforce"]), (2, "block"))
+
+    def test_each_spelling_is_blocked_and_look_alikes_are_not(self):
+        rec = self.stash_rule(enforce="block")
+        for command in self.SPELLINGS:
+            with self.subTest(command=command):
+                self.assertEqual(self.before("Bash", {"command": command}).get("permissionDecision"), "deny")
+        for command in self.LOOK_ALIKES:
+            with self.subTest(command=command):
+                self.assertNotEqual(self.before("Bash", {"command": command}).get("permissionDecision"), "deny")
+                self.after("Bash", {"command": command})
+        self.assertEqual(self.rule(rec)["breaches"], 0)
+
+    def test_a_rule_saved_without_applies_too(self):
+        rec = self.add("Never run git stash in this repo", kind="rule", said=STASH_SAID, enforce="block")
+        self.assertEqual(rec["applies"]["tools"], [])
+        self.assertEqual(self.before("Bash", {"command": "git -C . stash list"}).get("permissionDecision"), "deny")
+
+
 class ImpliedCommandTest(unittest.TestCase):
     def test_the_command_a_never_rule_names(self):
         cases = (
@@ -257,6 +296,27 @@ class MatcherTest(unittest.TestCase):
         self.assertFalse(match("git push --force*", "git push 'origin --force'"))  # one quoted word
         self.assertIsNone(scopes.simple_commands("git push 'unclosed"))
         self.assertFalse(match("git push --force*", "git push 'unclosed --force"))
+
+    def test_options_between_the_leading_words(self):
+        match = scopes._command_match
+        for pattern, command in (("docker compose down*", "docker compose -f prod.yml -p shop down"),
+                                 ("docker system prune*", "docker --context prod system prune -af"),
+                                 ("kubectl delete*", "kubectl -n prod --context eu delete pod web"),
+                                 ("helm uninstall*", "helm --kube-context prod uninstall web"),
+                                 ("npm publish*", "npm --prefix packages/ui publish"),
+                                 ("pnpm publish*", "pnpm -C packages/ui publish"),
+                                 ("make deploy*", "make -C infra -f Makefile.prod deploy"),
+                                 ("cargo publish*", "cargo +nightly publish"),
+                                 ("terraform destroy*", "terraform -chdir=infra destroy"),
+                                 ("php artisan migrate:fresh*", "php -d memory_limit=-1 artisan migrate:fresh"),
+                                 ("rm -rf*", "xargs -0 rm -rf"), ("rm -rf*", "doas -u root rm -rf /srv")):
+            with self.subTest(command=command):
+                self.assertTrue(match(pattern, command))
+        for pattern, command in (("docker compose down*", "docker compose -f down.yml up"),
+                                 ("kubectl delete*", "kubectl -n delete get pods"),
+                                 ("git push*", "git -C push status"), ("make deploy*", "make -C deploy test")):
+            with self.subTest(command=command):
+                self.assertFalse(match(pattern, command))  # the word is an option's value, not the subcommand
 
     def test_never_rule(self):
         for what, never in (("Never git push --force", True), ("Don't edit dist/", True),

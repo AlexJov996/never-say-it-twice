@@ -119,14 +119,90 @@ def command_parts(command):
     return parts
 
 
-_WRAPPERS = {"sudo", "command", "env", "time", "nohup", "exec", "nice", "builtin"}
+_WRAPPERS = {"sudo", "doas", "command", "env", "time", "nohup", "exec", "nice", "builtin", "timeout", "stdbuf",
+             "xargs"}
 _OPERATORS = {";", "&&", "||", "|", "&", "|&", ";;", "(", ")", "\n"}
+
+# The options that take the next word as their value, for wrappers and for programs that take options before their
+# subcommand. Any other word starting with "-" is read as an option on its own ("--no-pager", "-C.", "--git-dir=x").
+_VALUE_OPTIONS = {
+    # wrappers
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir", "--host",
+             "--prompt", "--role", "--type", "--other-user", "--close-from", "--command-timeout"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "nice": {"-n", "--adjustment"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "exec": {"-a"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--max-lines",
+              "--delimiter", "--eof", "--max-chars", "--arg-file", "--process-slot-var"},
+    # programs: the options they take before (or between) their subcommands
+    "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"},
+    "docker": {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "--tlscacert", "--tlscert",
+               "--tlskey", "-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory",
+               "--ansi", "--progress", "--parallel"},
+    "docker-compose": {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory",
+                       "-H", "--host", "--context", "--ansi", "--progress", "--parallel"},
+    "podman": {"-c", "--connection", "--url", "--root", "--runroot", "--log-level", "--storage-driver"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server",
+                "--token", "--as", "--as-group", "--request-timeout", "--cache-dir", "--certificate-authority",
+                "--client-certificate", "--client-key", "--tls-server-name", "-v"},
+    "helm": {"-n", "--namespace", "--kube-context", "--kubeconfig", "--registry-config", "--repository-config",
+             "--repository-cache"},
+    "npm": {"-C", "--prefix", "-w", "--workspace", "--userconfig", "--cache", "--registry", "--loglevel"},
+    "pnpm": {"-C", "--dir", "-F", "--filter", "--filter-prod", "--workspace-dir", "--reporter", "--loglevel"},
+    "yarn": {"--cwd"},
+    "bun": {"--cwd", "--config", "-c"},
+    "make": {"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"},
+    "cargo": {"-C", "--config", "-Z", "--color"},
+    "composer": {"-d", "--working-dir"},
+    "php": {"-d", "-c", "-z"},
+    "systemctl": {"-H", "--host", "-M", "--machine"},
+    "aws": {"--profile", "--region", "--output", "--endpoint-url", "--color", "--ca-bundle"},
+    "gcloud": {"--project", "--account", "--configuration", "--impersonate-service-account"},
+}
+_TOOLCHAIN = {"cargo", "rustup"}  # cargo +nightly publish
+
+
+def past_options(words, position, program):
+    """The index of the first word at or after position that is neither an option of program nor such an
+    option's value: in "git -C . --no-pager stash", from 1 it goes past "-C ." and "--no-pager" to "stash"."""
+    takes = _VALUE_OPTIONS.get(program, ())
+    while position < len(words):
+        word = words[position]
+        if not ((word.startswith("-") and word != "-") or (program in _TOOLCHAIN and word.startswith("+"))):
+            break
+        position += 1
+        if word in takes and position < len(words):
+            position += 1
+    return position
+
+
+def _drop_wrappers(words):
+    """words without leading VAR=value assignments and wrappers, each with its options ("sudo -u root",
+    "env -i", "nice -n 10", "timeout -s KILL 5"), so that the program comes first."""
+    while words:
+        first = os.path.basename(words[0])
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        elif first in _WRAPPERS:
+            if first == "command" and len(words) > 1 and words[1] in ("-v", "-V"):
+                break  # "command -v git" asks where git is; it doesn't run it
+            words = words[past_options(words, 1, first):]
+            if first == "timeout" and words:
+                words = words[1:]  # the duration
+        else:
+            break
+    return words
 
 
 def simple_commands(command, depth=0):
     """The simple commands of a shell command line, each as a list of words, read the way the shell reads them:
     quotes respected, so text inside a quoted argument is never taken for a command of its own. Leading VAR=value
-    assignments and wrappers (sudo, env, time, nohup...) are dropped, and `bash -c "..."` is looked inside.
+    assignments and wrappers (sudo, env, time, nohup, xargs...) are dropped with their options, and
+    `bash -c "..."` is looked inside.
     None when the line can't be parsed (unbalanced quotes): such a line matches nothing."""
     if not isinstance(command, str) or depth > 2:
         return None
@@ -140,8 +216,7 @@ def simple_commands(command, depth=0):
     out, words = [], []
     for token in tokens + [";"]:
         if token in _OPERATORS or (token and set(token) <= set(";&|()")):
-            while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in _WRAPPERS):
-                words = words[1:]
+            words = _drop_wrappers(words)
             if len(words) >= 3 and os.path.basename(words[0]) in ("bash", "sh", "zsh", "dash") and words[1] == "-c":
                 inner = simple_commands(words[2], depth + 1)
                 if inner:
@@ -157,10 +232,12 @@ def simple_commands(command, depth=0):
 def _command_match(pattern, command):
     """Deterministic match of a pattern like "git push --force*" against a command line. The pattern's leading
     words (the program and its subcommands, up to the first one starting with "-") must be the command's first
-    words, in place (the program also by its base name: /usr/bin/git is git); every later pattern word must
-    come after them, in order. Each word is a glob ("--force*" also takes --force-with-lease). So
-    "git push origin main --force" matches, and "git push origin main", "git commit -m 'git push --force'" and
-    "echo git push --force" do not. A pattern that is only "*" matches every command."""
+    words, in place (the program also by its base name: /usr/bin/git is git), with only options between them:
+    "git -C . stash", "git --no-pager stash" and "git -c core.pager=cat stash" are "git stash" (an option that
+    takes a value takes the next word with it, per _VALUE_OPTIONS). Every later pattern word must come after
+    them, in order. Each word is a glob ("--force*" also takes --force-with-lease). So
+    "git push origin main --force" matches, and "git push origin main", "git commit -m 'git push --force'",
+    "git log stash" and "echo git push --force" do not. A pattern that is only "*" matches every command."""
     pattern_words = pattern.split()
     if pattern_words and pattern_words[-1] == "*":
         pattern_words = pattern_words[:-1]
@@ -175,16 +252,21 @@ def _command_match(pattern, command):
     for words in simple_commands(command) or []:
         if len(words) < len(lead):
             continue
-        ok = True
+        ok, position, program = True, 0, os.path.basename(words[0])
         for i, p in enumerate(lead):
-            word = words[i]
+            if i:
+                position = past_options(words, position, program)
+            if position == len(words):
+                ok = False
+                break
+            word = words[position]
             if not (fnmatch.fnmatchcase(word, p) or (i == 0 and "/" not in p
                                                        and fnmatch.fnmatchcase(os.path.basename(word), p))):
                 ok = False
                 break
+            position += 1
         if not ok:
             continue
-        position = len(lead)
         for p in rest:
             while position < len(words) and not fnmatch.fnmatchcase(words[position], p):
                 position += 1

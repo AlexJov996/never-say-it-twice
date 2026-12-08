@@ -7,7 +7,8 @@
     blocking(hook_input)                    PreToolUse: the records with enforce "block" this call would break
 
 Matching is code, never a judgment call: the command pattern is matched word by word (scopes._command_match,
-quote-aware), paths by glob (scopes.glob_match). A rule scoped only to paths is about changing those files, so
+quote-aware, with options between the program and its subcommand passed over, so "git -C . stash" is
+"git stash"), paths by glob (scopes.glob_match). A rule scoped only to paths is about changing those files, so
 only Write, Edit, MultiEdit and NotebookEdit can break it (and Read, when the rule's what says "read").
 A never-rule with neither applies.tools nor applies.paths (as the Stop hook and /remember save most of them) is
 matched on the command its what names (implied_commands): "Never run git stash in this repo" is Bash `git stash`.
