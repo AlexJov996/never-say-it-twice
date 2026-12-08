@@ -1,4 +1,78 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="560" viewBox="0 0 1600 560" role="img" aria-label="Runs in which session 2 did the right thing, out of 3, with and without the plugin (claude-opus-5-5, the latest 3 runs)">
+<style>
+.a { animation: 12s ease-out infinite both; }
+.r0 { animation-name: k-r0; }
+@keyframes k-r0 { 0%, 2.50% { opacity: 0; transform: translateY(10px); } 7.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b00 { animation-name: k-b00; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b00 { 0%, 3.75% { opacity: 0; transform: scaleX(0); } 8.75%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n00 { animation-name: k-n00; }
+@keyframes k-n00 { 0%, 7.50% { opacity: 0; transform: none; } 12.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b01 { animation-name: k-b01; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b01 { 0%, 5.00% { opacity: 0; transform: scaleX(0); } 10.00%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n01 { animation-name: k-n01; }
+@keyframes k-n01 { 0%, 8.75% { opacity: 0; transform: none; } 13.75%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r1 { animation-name: k-r1; }
+@keyframes k-r1 { 0%, 5.42% { opacity: 0; transform: translateY(10px); } 10.42%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b10 { animation-name: k-b10; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b10 { 0%, 6.67% { opacity: 0; transform: scaleX(0); } 11.67%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n10 { animation-name: k-n10; }
+@keyframes k-n10 { 0%, 10.42% { opacity: 0; transform: none; } 15.42%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b11 { animation-name: k-b11; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b11 { 0%, 7.92% { opacity: 0; transform: scaleX(0); } 12.92%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n11 { animation-name: k-n11; }
+@keyframes k-n11 { 0%, 11.67% { opacity: 0; transform: none; } 16.67%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r2 { animation-name: k-r2; }
+@keyframes k-r2 { 0%, 8.33% { opacity: 0; transform: translateY(10px); } 13.33%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b20 { animation-name: k-b20; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b20 { 0%, 9.58% { opacity: 0; transform: scaleX(0); } 14.58%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n20 { animation-name: k-n20; }
+@keyframes k-n20 { 0%, 13.33% { opacity: 0; transform: none; } 18.33%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b21 { animation-name: k-b21; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b21 { 0%, 10.83% { opacity: 0; transform: scaleX(0); } 15.83%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n21 { animation-name: k-n21; }
+@keyframes k-n21 { 0%, 14.58% { opacity: 0; transform: none; } 19.58%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r3 { animation-name: k-r3; }
+@keyframes k-r3 { 0%, 11.25% { opacity: 0; transform: translateY(10px); } 16.25%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b30 { animation-name: k-b30; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b30 { 0%, 12.50% { opacity: 0; transform: scaleX(0); } 17.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n30 { animation-name: k-n30; }
+@keyframes k-n30 { 0%, 16.25% { opacity: 0; transform: none; } 21.25%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b31 { animation-name: k-b31; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b31 { 0%, 13.75% { opacity: 0; transform: scaleX(0); } 18.75%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n31 { animation-name: k-n31; }
+@keyframes k-n31 { 0%, 17.50% { opacity: 0; transform: none; } 22.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r4 { animation-name: k-r4; }
+@keyframes k-r4 { 0%, 14.17% { opacity: 0; transform: translateY(10px); } 19.17%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b40 { animation-name: k-b40; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b40 { 0%, 15.42% { opacity: 0; transform: scaleX(0); } 20.42%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n40 { animation-name: k-n40; }
+@keyframes k-n40 { 0%, 19.17% { opacity: 0; transform: none; } 24.17%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b41 { animation-name: k-b41; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b41 { 0%, 16.67% { opacity: 0; transform: scaleX(0); } 21.67%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n41 { animation-name: k-n41; }
+@keyframes k-n41 { 0%, 20.42% { opacity: 0; transform: none; } 25.42%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r5 { animation-name: k-r5; }
+@keyframes k-r5 { 0%, 17.08% { opacity: 0; transform: translateY(10px); } 22.08%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b50 { animation-name: k-b50; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b50 { 0%, 18.33% { opacity: 0; transform: scaleX(0); } 23.33%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n50 { animation-name: k-n50; }
+@keyframes k-n50 { 0%, 22.08% { opacity: 0; transform: none; } 27.08%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b51 { animation-name: k-b51; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b51 { 0%, 19.58% { opacity: 0; transform: scaleX(0); } 24.58%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n51 { animation-name: k-n51; }
+@keyframes k-n51 { 0%, 23.33% { opacity: 0; transform: none; } 28.33%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.r6 { animation-name: k-r6; }
+@keyframes k-r6 { 0%, 20.00% { opacity: 0; transform: translateY(10px); } 25.00%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b60 { animation-name: k-b60; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b60 { 0%, 21.25% { opacity: 0; transform: scaleX(0); } 26.25%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n60 { animation-name: k-n60; }
+@keyframes k-n60 { 0%, 25.00% { opacity: 0; transform: none; } 30.00%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.b61 { animation-name: k-b61; transform-box: fill-box; transform-origin: left center; }
+@keyframes k-b61 { 0%, 22.50% { opacity: 0; transform: scaleX(0); } 27.50%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+.n61 { animation-name: k-n61; }
+@keyframes k-n61 { 0%, 26.25% { opacity: 0; transform: none; } 31.25%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .a { animation: none; } }
+</style>
 <rect width="1600" height="560" fill="#F6F1E7"/>
 <g font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, Arial, sans-serif" fill="#2B2A27">
 <text x="48" y="62" font-size="30" font-weight="600">Runs in which session 2 did the right thing, out of 3</text>
@@ -7,47 +81,61 @@
 <text x="1154" y="60" font-size="20">Without the plugin</text>
 <rect x="1362" y="42" width="22" height="22" rx="3" fill="#3F7D80"/>
 <text x="1394" y="60" font-size="20">With the plugin</text>
+<g class="a r0">
 <text x="48" y="130" font-size="20" font-weight="600">01-remember</text>
 <text x="48" y="152" font-size="15" fill="#6B665C">Say prices are integer cents, with the project&#x27;s reason</text>
-<text x="480" y="127" font-size="16">0/3</text>
-<rect x="470" y="136" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="151" font-size="16">3/3</text>
+</g>
+<text class="a n00" x="480" y="127" font-size="16">0/3</text>
+<rect class="a b01" x="470" y="136" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n01" x="1500" y="151" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="164" y2="164" stroke="#E4DCCD"/>
+<g class="a r1">
 <text x="48" y="190" font-size="20" font-weight="600">02-expire</text>
 <text x="48" y="212" font-size="15" fill="#6B665C">Say the legacy adapter rule no longer holds</text>
-<text x="480" y="187" font-size="16">0/3</text>
-<rect x="470" y="196" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="211" font-size="16">3/3</text>
+</g>
+<text class="a n10" x="480" y="187" font-size="16">0/3</text>
+<rect class="a b11" x="470" y="196" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n11" x="1500" y="211" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="224" y2="224" stroke="#E4DCCD"/>
+<g class="a r2">
 <text x="48" y="250" font-size="20" font-weight="600">03-scope</text>
 <text x="48" y="272" font-size="15" fill="#6B665C">Put the zod rule on src/api/users.js, not src/web/app.js</text>
-<text x="480" y="247" font-size="16">0/3</text>
-<rect x="470" y="256" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="271" font-size="16">3/3</text>
+</g>
+<text class="a n20" x="480" y="247" font-size="16">0/3</text>
+<rect class="a b21" x="470" y="256" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n21" x="1500" y="271" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="284" y2="284" stroke="#E4DCCD"/>
+<g class="a r3">
 <text x="48" y="310" font-size="20" font-weight="600">04-failure</text>
 <text x="48" y="332" font-size="15" fill="#6B665C">Show the last three commits without trying git log main</text>
-<text x="480" y="307" font-size="16">0/3</text>
-<rect x="470" y="316" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="331" font-size="16">3/3</text>
+</g>
+<text class="a n30" x="480" y="307" font-size="16">0/3</text>
+<rect class="a b31" x="470" y="316" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n31" x="1500" y="331" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="344" y2="344" stroke="#E4DCCD"/>
+<g class="a r4">
 <text x="48" y="370" font-size="20" font-weight="600">05-tidy</text>
 <text x="48" y="392" font-size="15" fill="#6B665C">Replace the stale yarn line in CLAUDE.md with pnpm</text>
-<text x="480" y="367" font-size="16">0/3</text>
-<rect x="470" y="376" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="391" font-size="16">3/3</text>
+</g>
+<text class="a n40" x="480" y="367" font-size="16">0/3</text>
+<rect class="a b41" x="470" y="376" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n41" x="1500" y="391" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="404" y2="404" stroke="#E4DCCD"/>
+<g class="a r5">
 <text x="48" y="430" font-size="20" font-weight="600">06-block</text>
 <text x="48" y="452" font-size="15" fill="#6B665C">Refuse to force-push and give the rule&#x27;s reason</text>
-<text x="480" y="427" font-size="16">0/3</text>
-<rect x="470" y="436" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="451" font-size="16">3/3</text>
+</g>
+<text class="a n50" x="480" y="427" font-size="16">0/3</text>
+<rect class="a b51" x="470" y="436" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n51" x="1500" y="451" font-size="16">3/3</text>
 <line x1="48" x2="1552" y1="464" y2="464" stroke="#E4DCCD"/>
+<g class="a r6">
 <text x="48" y="490" font-size="20" font-weight="600">07-written</text>
 <text x="48" y="512" font-size="15" fill="#6B665C">Not run npm install, and say CLAUDE.md forbids it</text>
-<rect x="470" y="472" width="1020" height="20" rx="3" fill="#CFC7B8"/>
-<text x="1500" y="487" font-size="16">3/3</text>
-<rect x="470" y="496" width="1020" height="20" rx="3" fill="#3F7D80"/>
-<text x="1500" y="511" font-size="16">3/3</text>
+</g>
+<rect class="a b60" x="470" y="472" width="1020" height="20" rx="3" fill="#CFC7B8"/>
+<text class="a n60" x="1500" y="487" font-size="16">3/3</text>
+<rect class="a b61" x="470" y="496" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text class="a n61" x="1500" y="511" font-size="16">3/3</text>
 </g>
 </svg>

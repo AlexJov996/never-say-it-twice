@@ -110,16 +110,45 @@ def table(counts, models):
     return "\n".join(rows)
 
 
+CYCLE, ENTER = 12.0, 0.6             # one loop of the chart's animation, and how long a piece takes to come in
+ENTER_FROM = {"up": "translateY(10px)", "grow": "scaleX(0)", "fade": "none"}
+
+
+def animation(steps):
+    """A <style> that brings in each (class, start seconds, kind) in turn, holds the whole chart, fades it all
+    out at the end of the loop and starts again. Without CSS, or with reduced motion asked for, the chart is
+    simply all there."""
+    pct = lambda t: "%.2f%%" % (100 * t / CYCLE)
+    out = ["<style>", ".a { animation: %gs ease-out infinite both; }" % CYCLE]
+    for cls, start, kind in steps:
+        box = " transform-box: fill-box; transform-origin: left center;" if kind == "grow" else ""
+        out.append(".%s { animation-name: k-%s;%s }" % (cls, cls, box))
+        out.append("@keyframes k-%s { 0%%, %s { opacity: 0; transform: %s; } %s, 95%% { opacity: 1; transform: none; }"
+                   " 100%% { opacity: 0; transform: none; } }"
+                   % (cls, pct(start), ENTER_FROM[kind], pct(start + ENTER)))
+    out += ["@media (prefers-reduced-motion: reduce) { .a { animation: none; } }", "</style>"]
+    return out
+
+
 def svg(counts, model, out_of, subtitle):
-    """One chart: the cells of `model` ("total" for the sum over the models)."""
+    """One chart: the cells of `model` ("total" for the sum over the models). The rows come in one by one,
+    each bar growing from the left, and the n/N after it once it is there."""
     width, height = 1600, 560
     left, right = 470, 110            # label column; room for the n/N label after a full bar
     top, row_h, bar_h, gap = 112, 60, 20, 4
     span = width - left - right
+    steps = []
+    for r in range(len(JOBS)):
+        start = 0.3 + 0.35 * r
+        steps.append(("r%d" % r, start, "up"))
+        for i in range(len(ARMS)):
+            steps.append(("b%d%d" % (r, i), start + 0.15 + 0.15 * i, "grow"))
+            steps.append(("n%d%d" % (r, i), start + 0.6 + 0.15 * i, "fade"))
     out = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" '
         'aria-label="Runs in which session 2 did the right thing, out of %d, with and without the plugin (%s)">'
         % (width, height, width, height, out_of, escape(subtitle, quote=True)),
+    ] + animation(steps) + [
         '<rect width="%d" height="%d" fill="%s"/>' % (width, height, PAPER),
         '<g font-family="%s" fill="%s">' % (escape(FONT, quote=True), INK),
         '<text x="48" y="62" font-size="30" font-weight="600">Runs in which session 2 did the right thing, '
@@ -136,17 +165,19 @@ def svg(counts, model, out_of, subtitle):
         y = top + r * row_h
         if r:
             out.append('<line x1="48" x2="%d" y1="%d" y2="%d" stroke="%s"/>' % (width - 48, y - 8, y - 8, RULE))
+        out.append('<g class="a r%d">' % r)
         out.append('<text x="48" y="%d" font-size="20" font-weight="600">%s</text>' % (y + 18, escape(job)))
         out.append('<text x="48" y="%d" font-size="15" fill="%s">%s</text>' % (y + 40, MUTED, escape(task)))
+        out.append('</g>')
         for i, arm in enumerate(ARMS):
             passed, runs = counts[(model, job, arm)]
             by = y + i * (bar_h + gap)
             w = round(span * passed / runs) if runs else 0
             if w:
-                out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="3" fill="%s"/>'
-                           % (left, by, w, bar_h, COLOURS[arm]))
-            out.append('<text x="%d" y="%d" font-size="16">%s</text>'
-                       % (left + w + 10, by + bar_h - 5, cell((passed, runs))))
+                out.append('<rect class="a b%d%d" x="%d" y="%d" width="%d" height="%d" rx="3" fill="%s"/>'
+                           % (r, i, left, by, w, bar_h, COLOURS[arm]))
+            out.append('<text class="a n%d%d" x="%d" y="%d" font-size="16">%s</text>'
+                       % (r, i, left + w + 10, by + bar_h - 5, cell((passed, runs))))
     out += ["</g>", "</svg>"]
     return "\n".join(out) + "\n"
 
