@@ -37,7 +37,9 @@ next to the one it contradicts. `CLAUDE.md` is never changed without you.
 
 **Stops a rule being broken again.** When a call goes through that a "never" or "don't" rule forbids (matched by
 code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
-logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
+logged with the session and what was run. A rule saved without a pattern is matched on the command it names:
+"Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a project-wide rule.
+When a rule names no command the plugin can be sure of, `remember` says so. After two breaches the rule blocks: the next such call is denied, with
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
 
 ## Install

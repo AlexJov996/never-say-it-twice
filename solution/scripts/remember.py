@@ -24,6 +24,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import conditions  # noqa: E402
+import enforce  # noqa: E402
 import store  # noqa: E402
 
 
@@ -94,8 +95,9 @@ def main(argv):
     print("  file: .claude/memory/records/%s.md" % rec["id"])
     if old is not None:
         print(store.replaced_line(rec))
-    if note:
-        print("  " + note)
+    for line in (note, enforce.enforced_on(rec)):
+        if line:
+            print("  " + line)
     return 0
 
 

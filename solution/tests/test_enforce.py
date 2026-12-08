@@ -153,6 +153,100 @@ class PathRuleTest(EnforceCase):
                                                   "content": "x"}).get("permissionDecision"), "deny")
 
 
+STASH_SAID = "Never run git stash in this repo, because other sessions share the stash stack"
+
+
+class UnscopedNeverRuleTest(EnforceCase):
+    """A never-rule saved with applies empty (the Stop hook, /remember, by hand) names its command in its what:
+    that command is what counts a breach and, after two, is blocked. The rule stays project-wide."""
+
+    def stash_rule(self):
+        return self.add("Never run git stash in this repo", kind="rule", why="other sessions share the stash stack",
+                        said=STASH_SAID)
+
+    def assert_counts_then_blocks(self, rec):
+        self.assertEqual(rec["applies"], {"paths": [], "tasks": [], "tools": []})
+        for _ in range(2):
+            self.after("Bash", {"command": "git stash"})
+        self.assertEqual((self.rule(rec)["breaches"], self.rule(rec)["enforce"]), (2, "block"))
+        for command in ("git stash", "git stash pop", "git stash push -u -m wip", "cd x && git stash list"):
+            with self.subTest(command=command):
+                self.assertEqual(self.before("Bash", {"command": command}).get("permissionDecision"), "deny")
+        for command in ("git status", "git commit -m 'never git stash'", "echo git stash", "git log --grep=stash"):
+            with self.subTest(command=command):
+                self.assertNotEqual(self.before("Bash", {"command": command}).get("permissionDecision"), "deny")
+        self.assertIn("Blocked Bash `git stash` because of %s." % rec["id"], self.log())
+
+    def test_a_rule_saved_with_no_applies_counts_and_blocks(self):
+        self.assert_counts_then_blocks(self.stash_rule())
+
+    def test_a_rule_the_stop_hook_saved_counts_and_blocks(self):
+        from tests.test_hooks import user
+        data = {"hook_event_name": "Stop", "stop_hook_active": False,
+                "transcript_path": self.transcript([user(STASH_SAID)])}
+        self.hook("stop.py", data)
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["what"], "Never run git stash in this repo")
+        self.assert_counts_then_blocks(rec)
+
+    def test_a_rule_saved_with_remember_counts_and_blocks_and_says_on_what(self):
+        from tests.test_hooks import run_hook
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps(
+            {"kind": "rule", "what": "Never run `git stash`", "why": "other sessions share the stash stack",
+             "source": {"who": "person", "said": STASH_SAID}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("breaches are counted on: Bash `git stash`", proc.stdout)
+        [rec] = store.load_records(self.root)
+        self.assert_counts_then_blocks(rec)
+
+    def test_remember_says_when_a_never_rule_names_nothing_to_match(self):
+        from tests.test_hooks import run_hook
+        proc = run_hook("remember.py", None, self.root, stdin=json.dumps(
+            {"kind": "rule", "what": "Never deploy on Fridays", "source": {"who": "person", "said": "x"}}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("names no command or path", proc.stdout)
+
+    def test_it_stays_project_wide(self):
+        rec = self.stash_rule()
+        out = self.hook("session_start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn(rec["id"], out)
+        self.assertIn("Never run git stash in this repo", out)
+
+    def test_given_applies_win_over_the_words(self):
+        rec = self.add("Never run git stash in this repo", kind="rule", tools=["Bash:git stash drop*"])
+        for _ in range(2):
+            self.after("Bash", {"command": "git stash"})
+        self.assertEqual(self.rule(rec)["breaches"], 0)
+
+
+class ImpliedCommandTest(unittest.TestCase):
+    def test_the_command_a_never_rule_names(self):
+        cases = (
+            ("Never run git stash in this repo", ["git stash"]),
+            ("Never run `git stash`", ["git stash"]),
+            ("Don't run `git stash`; use a WIP commit", ["git stash"]),
+            ("Never git push --force", ["git push --force"]),
+            ("Never use npm, use pnpm", ["npm"]),
+            ("Stop using yarn here", ["yarn"]),
+            ("Never run git stash or git reset --hard", ["git stash", "git reset --hard"]),
+            ("Never ever run docker compose down directly", ["docker compose down"]),
+            ("Do not run make deploy-prod by hand", ["make deploy-prod"]),
+            ("Never run ./scripts/reset-db.sh", ["./scripts/reset-db.sh"]),
+            ("Never git push to main", ["git push to main"]),  # narrower, never broader, than what was said
+            # Nothing a command can be matched on: no breach counted, as before.
+            ("Don't edit dist/", []), ("Never commit secrets", []), ("Never deploy on Fridays", []),
+            ("Do not run migrations on prod", []), ("Never touch the database", []), ("Avoid long functions", []),
+            ("Use pnpm, not npm", []), ("Always run make check before pushing", []),
+        )
+        for what, patterns in cases:
+            with self.subTest(what=what):
+                self.assertEqual(enforce.implied_commands(store.new_record("rule", what)), patterns)
+
+    def test_only_when_applies_is_empty(self):
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run git stash", paths=["x/**"])),
+                         [])
+
+
 class MatcherTest(unittest.TestCase):
     def test_words_in_place_and_in_order(self):
         match = scopes._command_match
