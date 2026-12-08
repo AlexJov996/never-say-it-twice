@@ -52,7 +52,7 @@ logged with the session and what was run. After two breaches the rule blocks: th
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
 Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
 wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits, and to none
-when it fits no rule or two equally.
+when it fits no rule or two equally, or when the call you mean was already counted since your previous prompt.
 
 A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
 names: "Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a

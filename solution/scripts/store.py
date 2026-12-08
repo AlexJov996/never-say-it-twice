@@ -179,6 +179,7 @@ GITIGNORE = (
     ".delivered/\n"
     ".pending/\n"
     ".capture/\n"
+    ".prompts/\n"
     ".seen\n"
     ".tidy\n"
     ".lock\n"

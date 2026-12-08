@@ -9,7 +9,9 @@ When the person says a never-rule was broken ("you used npm again", "I told you 
 have to say"), that counts as a breach of the rule, as a matched tool call does (counted_correction), so the rule
 blocks at two. The prompt must hold a correction cue and fit one never-rule better than any other: at least two
 topic words shared, or one when no other never-rule shares any. A prompt that fits none, or two equally, counts
-nothing and says nothing."""
+nothing and says nothing. Each act counts once: when a call this session made since the person's previous prompt
+was already counted as a breach of that rule (PostToolUse), the correction adds nothing and Claude is told so. Where
+each prompt came is kept as the size log.md had then, in .claude/memory/.prompts/<session> (git-ignored)."""
 import os
 import re
 import sys
@@ -89,13 +91,58 @@ def corrected_rule(root, prompt):
     return best[0]
 
 
+_CALL_BREACH = re.compile(r"^- \S+ breach ([a-z][a-z0-9-]+): session (\S+) ran ")
+
+
+def _log_path(root):
+    return os.path.join(store.memory_dir(root), "log.md")
+
+
+def _prompt_mark(root, session):
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(session or "")) or "unknown"
+    return os.path.join(store.memory_dir(root), ".prompts", safe)
+
+
+def previous_prompt_at(root, session):
+    """Where log.md ended at this session's previous prompt (a byte offset), or 0 when there was none."""
+    try:
+        with open(_prompt_mark(root, session), encoding="utf-8") as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def mark_prompt(root, session):
+    try:
+        size = os.path.getsize(_log_path(root))
+    except OSError:
+        size = 0
+    store._write_text(_prompt_mark(root, session), "%d\n" % size)
+
+
+def counted_since(root, rec_id, session, offset):
+    """True when log.md shows, after offset, a call of this session counted as a breach of rec_id."""
+    try:
+        with open(_log_path(root), "rb") as f:
+            f.seek(offset if offset <= os.path.getsize(_log_path(root)) else 0)  # a rewritten log: read it all
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    return any(m and m.group(1) == rec_id and m.group(2) == str(session) for m in map(_CALL_BREACH.match, lines))
+
+
 def counted_correction(hook_input):
     """Count a breach of the never-rule the person says was broken; the note for Claude, or None."""
     root = store.project_root(hook_input)
     prompt = hook_input.get("prompt") or ""
+    session = hook_input.get("session_id")
     rec = corrected_rule(root, prompt)
     if rec is None:
         return None
+    if counted_since(root, rec["id"], session, previous_prompt_at(root, session)):
+        return ('never-say-it-twice: the person says the rule %s ("%s") was broken. The call that broke it was already '
+                "counted (breach %d of %d), so this is not counted again: one act, one breach. Own the mistake, and "
+                "keep the rule from here on." % (rec["id"], rec["what"], rec["breaches"], store.BLOCK_AT))
     said = 'said by the person "%s"' % store._one_line(scrub(prompt), 120)
     rec = store.record_breach(root, rec["id"], hook_input.get("session_id"), said, ran=False)
     return enforce.breach_note([rec], said_by_person=True)
@@ -128,11 +175,14 @@ def build(hook_input):
 
 def main(hook_input):
     root = store.project_root(hook_input)
+    store.ensure_store(root)
+    out = build(hook_input)
+    mark_prompt(root, hook_input.get("session_id"))  # after build: a correction looks back to the previous prompt
     if capture.wants_capture(hook_input.get("prompt")):
         capture.mark(root, hook_input.get("session_id"))
     else:
         capture.clear(root, hook_input.get("session_id"))
-    sys.stdout.write(build(hook_input) + "\n")
+    sys.stdout.write(out + "\n")
 
 
 if __name__ == "__main__":

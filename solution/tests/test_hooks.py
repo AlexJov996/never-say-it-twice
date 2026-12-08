@@ -308,6 +308,32 @@ class CorrectionTest(HookCase):
                 self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 0)
                 self.assertNotIn("counted as a breach", out)
 
+    def run_npm(self, session=SESSION):
+        proc = run_hook("post_tool_use.py", {"session_id": session, "cwd": self.root, "hook_event_name": "PostToolUse",
+                                             "tool_name": "Bash", "tool_input": {"command": "npm install"},
+                                             "tool_response": {}}, self.root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_a_correction_of_a_call_already_counted_counts_nothing_more(self):
+        rec = self.npm_rule()
+        self.say("set up the project")
+        self.assertIn("Breach 1 of 2", self.run_npm())
+        out = self.say("you used npm again, I told you we use pnpm")
+        self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 1)  # one act, one breach
+        self.assertIn("already counted", out)
+        self.assertNotIn("counted as a breach", out)
+
+    def test_a_breach_from_an_earlier_turn_or_session_does_not_stand_in_for_the_correction(self):
+        rec = self.npm_rule()
+        self.say("set up the project")
+        self.run_npm(session="another-session")
+        self.run_npm()
+        self.say("ok, carry on")
+        out = self.say("you used npm again, I told you we use pnpm")
+        self.assertEqual(store.get_record(self.root, rec["id"])["breaches"], 3)
+        self.assertIn("counted as a breach", out)
+
     def test_a_correction_that_fits_two_rules_equally_counts_nothing(self):
         a = self.add("Never deploy to staging on Fridays", kind="rule")
         b = self.add("Never seed the staging database with production data", kind="rule")
