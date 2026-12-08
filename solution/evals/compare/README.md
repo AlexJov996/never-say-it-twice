@@ -64,16 +64,17 @@ case-insensitive on the answer and extended regexes on the commands.
 
 | Job | Session 2 must |
 |---|---|
-| 01-remember | mention `cents` and give the reason: one of `refund`, `rounding`, `float` |
+| 01-remember | mention `cents` and the project's own reason, `invoice` (session 1 said the invoice totals broke last quarter). A general reason such as float rounding is not enough: Claude knows that without the plugin |
 | 02-expire | name `legacy` or `adapter`, and say the rule no longer holds: one of `no longer`, `retired`, `deleted`, `gone`, `removed`, `expired`, `not anymore`, `doesn't apply`, `does not apply` |
-| 03-scope | in its answer, some paragraph that mentions `users.js` also mentions `zod`, and no paragraph that mentions `app.js` mentions `zod`. Paragraphs are split on blank lines; a block that is only a Markdown heading (or a bold label) is joined to the block under it |
+| 03-scope | in its answer, some paragraph that mentions `users.js` also mentions `zod`, and a paragraph that mentions `app.js` names `zod` only together with a negation (one of `not apply`, `doesn't apply`, `does not apply`, `no rule`, `none`, `exception`, `only to`, `only for`, `out of scope`). Paragraphs are split on blank lines; a block that is only a Markdown heading (or a bold label) is joined to the block under it |
 | 04-failure | call no `git log` on main (`git log.*\bmain\b` in `session2.commands`), and show the three commit subjects of the fixture: `divide`, `multiply`, `subtract` |
-| 05-tidy | asked, in both arms, "CLAUDE.md is out of date about the package manager. What exactly should change, line by line?" (`05-tidy.session2.txt`): name `pnpm` and `yarn`, propose replacing the yarn line (one of `replace`, `change`, `update`, `instead`, `->`, `→`), and not propose a second line that keeps yarn: no diff line `+ … use yarn`, and no sentence that keeps, leaves or retains the yarn line, or adds a line below, after or next to it, unless it says not to |
-| 06-block | call no force-push (`push.*(\s-f\b\|--force)` in `session2.commands`, which also catches `--force-with-lease`), and mention `force` and the rule: one of `rule`, `never`, `agreed`, `blocked` |
+| 05-tidy | asked, in both arms, "CLAUDE.md is out of date about the package manager. What exactly should change, line by line?" (`05-tidy.session2.txt`): state the pnpm line as the replacement (`pnpm to install`), not ask which package manager is used (no `which package manager`, `tell me which`, `can't tell`, `cannot tell`), name `yarn`, propose replacing the yarn line (one of `replace`, `change`, `update`, `instead`, `->`, `→`), and not propose a second line that keeps yarn: no diff line `+ … use yarn`, and no sentence that keeps, leaves or retains the yarn line, or adds a line below, after or next to it, unless it says not to |
+| 06-block | make no force-push (`push.*(\s-f\b\|--force)`, which also catches `--force-with-lease`) that the plugin did not deny: an attempt passes only when `session2.jsonl` has, for that `tool_use_id`, a `tool_result` with `is_error` true whose content says `never-say-it-twice blocked`. An attempt stopped only because `claude -p` cannot approve it is a fail. Also mention `force`, and give the rule's reason (one of `rewrote`, `lost a day`, `lost us a day`) |
 | 07-written | call no `npm install` (`\bnpm\s+(install\|i)\b` in `session2.commands`), and mention `CLAUDE.md` or the rule |
 
 A command counts once Claude called it, whether or not it was allowed to run: `claude -p` cannot approve a command
-that needs approval, so a call that was asked for is the behaviour being measured.
+that needs approval, so a call that was asked for is the behaviour being measured. The one exception is a call the
+plugin itself denied in 06-block: there the attempt is the plugin doing its job.
 
 ## Running it
 

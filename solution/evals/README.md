@@ -23,6 +23,11 @@ so a failure can be looked at. Every run appends one line to `runs.jsonl`
 
 Latest result: **7/7 passed** (01-remember pass, 02-expire pass, 03-scope pass, 04-failure pass, 05-tidy pass, 06-block pass, 07-written pass; latest run 2026-12-08T14:27:59Z).
 
+These checks look at what the plugin keeps. [compare/](compare/README.md) runs the same seven scenarios with the
+plugin and without it, and checks only what Claude does in session 2: what it says and the commands it calls, three
+runs per scenario and arm. Every run is in `compare/results.jsonl`; `compare/summarise.py` turns them into the table
+and chart in the top [README](../../README.md#measured-the-same-scenarios-with-and-without-the-plugin).
+
 ## The scenarios
 
 | Job | Session 1 | Between | Session 2 | check.sh asserts |

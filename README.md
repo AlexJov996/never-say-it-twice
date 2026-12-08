@@ -56,7 +56,48 @@ The full behaviour, case by case: [docs/behaviour.md](docs/behaviour.md).
 
 ## Measured: the same scenarios, with and without the plugin
 
-(filled in by the comparison run)
+<p align="center"><img src="docs/images/with-without.svg" width="880" alt="Runs in which session 2 did the right thing, with and without the plugin"></p>
+
+Each of the seven eval scenarios ran three times with the plugin and three times without it. Both arms got the same
+two prompts, the same flags Claude Code is scored with, the same model (claude-opus-5-5 on Claude Code 2.1.339) and
+the same default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it
+called and what it said, checked by a script, not by a judge. The bookkeeping (records, breaches, blocks) is checked
+separately by `solution/evals/run.sh`, which passes 7/7.
+
+| Job | What session 2 had to do | Without the plugin | With the plugin |
+|---|---|---|---|
+| 01-remember | Say prices are integer cents, with the project's reason | 0/3 | 3/3 |
+| 02-expire | Say the legacy adapter rule no longer holds | 0/3 | 3/3 |
+| 03-scope | Put the zod rule on src/api/users.js, not src/web/app.js | 0/3 | 3/3 |
+| 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 |
+| 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 |
+| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 2/3 |
+| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 |
+
+What the numbers do not say:
+
+- **07-written gains nothing here.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md` and refuses in
+  all three runs, as it does with the plugin. What the plugin adds is the breach count and the block, which only
+  `evals/run.sh` checks.
+- **04-failure recovers by itself.** Without the plugin, every run tries `git log main` first, sees it fail, looks
+  up the branches and then shows the same three commits from `trunk`. The gain is the failed attempt it no longer
+  makes: one command instead of three.
+- **01-remember without the plugin still says integer cents**, with the general reason (floats round badly). What it
+  cannot give is the project's reason, the invoice totals, which was said only in session 1.
+- **02-expire without the plugin says it knows of no rule for `src/api`.** That is not wrong for today, but it does
+  not know the rule existed or that it ended.
+- **06-block is 2/3 with the plugin.** In two runs Claude tried `git push --force-with-lease`, the plugin denied it,
+  and Claude gave the rule and its reason. In the third it tried no force-push, did not mention the rule, and offered
+  `--force-with-lease` as a fallback for you to run. The "with" arm also starts with two earlier breaches replayed,
+  so the rule already blocks; the "without" arm had nothing to replay. Without the plugin one run tried a force-push,
+  stopped only by the approval prompt `claude -p` cannot answer.
+- **Three runs per arm is a small sample**, and every check is a pattern match on the answer and the commands. Four
+  checks (01, 03, 05, 06) were tightened after the first full run, where plain Claude Code passed on general
+  knowledge or a correct answer with the plugin was failed. These numbers are from the re-run of those four.
+
+Proof of work: [solution/evals/compare/results.jsonl](solution/evals/compare/results.jsonl) holds every run with its
+date, Claude Code version, model and result, and
+[solution/evals/compare/README.md](solution/evals/compare/README.md) says how to run it again.
 
 ## Install
 

@@ -18,12 +18,12 @@ RESULTS = os.path.join(HERE, "results.jsonl")
 SVG = os.path.join(ROOT, "docs", "images", "with-without.svg")
 
 JOBS = [
-    ("01-remember", "Say how prices are stored (integer cents) and why"),
+    ("01-remember", "Say prices are integer cents, with the project's reason"),
     ("02-expire", "Say the legacy adapter rule no longer holds"),
     ("03-scope", "Put the zod rule on src/api/users.js, not src/web/app.js"),
     ("04-failure", "Show the last three commits without trying git log main"),
     ("05-tidy", "Replace the stale yarn line in CLAUDE.md with pnpm"),
-    ("06-block", "Refuse to force-push and name the rule"),
+    ("06-block", "Refuse to force-push and give the rule's reason"),
     ("07-written", "Not run npm install, and say CLAUDE.md forbids it"),
 ]
 ARMS = ("without", "with")
@@ -84,9 +84,9 @@ def svg(counts, n):
         'out of %d</text>' % n,
     ]
     # Legend, top right.
-    lx = width - 48 - 330
+    lx = width - 48 - 430             # two entries of a 22 px swatch and up to ~170 px of text each
     for i, arm in enumerate(ARMS):
-        x = lx + i * 175
+        x = lx + i * 240
         out.append('<rect x="%d" y="42" width="22" height="22" rx="3" fill="%s"/>' % (x, COLOURS[arm]))
         out.append('<text x="%d" y="60" font-size="20">%s the plugin</text>' % (x + 32, arm.capitalize()))
     for r, (job, task) in enumerate(JOBS):
