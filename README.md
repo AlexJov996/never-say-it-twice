@@ -269,6 +269,7 @@ solution/commands/                    the slash commands
 solution/tests/, solution/evals/      unit tests, the end-to-end secrets test, scenario evals
 docs/images/                          the drawings in this README
 docs/behaviour.md                     the full behaviour of each job, case by case
+CHANGELOG.md                          what each release fixed
 ```
 
 The challenge brief this answers is in [docs/challenge-brief.md](docs/challenge-brief.md).
