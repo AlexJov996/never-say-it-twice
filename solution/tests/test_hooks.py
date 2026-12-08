@@ -18,6 +18,8 @@ import store  # noqa: E402
 from tests.secrets import SECRETS  # noqa: E402
 
 SESSION = "11111111-2222-3333-4444-555555555555"
+SERBIAN = ("Od sada fajlove u wiki/families ne menjamo rukom, samo kroz admin panel, jer admin čuva svaku liniju "
+           "bajt za bajt.")
 
 
 def read(path):
@@ -109,6 +111,18 @@ class SessionStartTest(HookCase):
 
 
 class PromptSubmitTest(HookCase):
+    def test_says_a_decision_in_another_language_is_a_decision(self):
+        out = self.hook("prompt_submit.py", {"prompt": SERBIAN})
+        self.assertIn("in any language", out)
+        self.assertIn("exactly as written", out)
+
+    def test_a_decision_in_another_language_marks_the_turn_for_the_safety_net(self):
+        import capture
+        for prompt in (SERBIAN, "Zapamti: build ide preko make-a", "Merk dir: wir nutzen pnpm",
+                       "Recuerda que usamos pnpm", "Retiens que nous utilisons pnpm"):
+            with self.subTest(prompt):
+                self.assertTrue(capture.wants_capture(prompt))
+
     def test_instruction_carries_a_filled_template_that_parses(self):
         out = self.hook("prompt_submit.py", {"prompt": "hello"})
         self.assertIn("source.said", out)
@@ -135,6 +149,22 @@ class StopTest(HookCase):
         self.assertEqual(rec["source"]["when"], "2026-12-07T10:00:00Z")
         self.assertIn("remembered", out)
         self.assertIn(rec["id"], read(os.path.join(store.memory_dir(self.root), "index.md")))
+
+    def test_records_a_decision_in_another_language(self):
+        out = self.stop([user(SERBIAN)])
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["source"]["said"], SERBIAN)
+        self.assertEqual((rec["kind"], rec["what"], rec["why"]),
+                         ("rule", "Fajlove u wiki/families ne menjamo rukom, samo kroz admin panel",
+                          "admin čuva svaku liniju bajt za bajt"))
+        self.assertIn("remembered", out)
+
+    def test_a_decision_in_cyrillic_claude_saved_is_not_saved_twice(self):
+        said = "Од сада увек покрећемо линтер пре комита, јер билд пада без њега."
+        self.add("Always run the linter before a commit", kind="rule", why="CI fails without it", said=said,
+                 session=SESSION)
+        self.stop([user(said)])
+        self.assertEqual(len(store.load_records(self.root)), 1)
 
     def test_does_nothing_when_stop_hook_active(self):
         self.assertEqual(self.stop([user("we decided to use pnpm")], stop_hook_active=True), "")
@@ -363,6 +393,62 @@ class DecisionsTest(unittest.TestCase):
                 [got] = decisions.find_decisions(text)
                 self.assertEqual((got["kind"], got["what"], got["why"]), want)
                 self.assertIn(got["said"].rstrip("."), text)
+
+    def test_shapes_in_other_languages(self):
+        cases = {
+            # Serbian, Latin and Cyrillic, with and without diacritics
+            SERBIAN: ("rule", "Fajlove u wiki/families ne menjamo rukom, samo kroz admin panel",
+                      "admin čuva svaku liniju bajt za bajt"),
+            "Odlučili smo da koristimo pnpm, zato što npm lomi CI": ("decision", "Koristimo pnpm", "npm lomi CI"),
+            "Nikad ne pushuj direktno na main.": ("rule", "Nikad ne pushuj direktno na main", ""),
+            "Ubuduce uvek pokreni testove pre komita jer CI je spor": (
+                "rule", "Uvek pokreni testove pre komita", "CI je spor"),
+            "Од сада увек покрећемо линтер пре комита, јер CI пада без њега.": (
+                "rule", "Увек покрећемо линтер пре комита", "CI пада без њега"),
+            "Koristimo pnpm, ne npm": ("decision", "Koristimo pnpm, ne npm", ""),
+            "Radije bih kratke commit poruke": ("preference", "Radije bih kratke commit poruke", ""),
+            # German
+            "Von nun an committen wir nie direkt auf main, weil CI dort deployt.": (
+                "rule", "Committen wir nie direkt auf main", "CI dort deployt"),
+            "Nie git push --force benutzen. Weil das main zerstört hat.": (
+                "rule", "Nie git push --force benutzen", "das main zerstört hat"),
+            "Wir haben uns für pnpm entschieden, weil npm die CI kaputt macht.": (
+                "decision", "Wir haben uns für pnpm entschieden", "npm die CI kaputt macht"),
+            "Ich bevorzuge kurze Commit-Nachrichten": ("preference", "Ich bevorzuge kurze Commit-Nachrichten", ""),
+            # Spanish
+            "A partir de ahora no tocamos los archivos generados porque el build los sobrescribe.": (
+                "rule", "No tocamos los archivos generados", "el build los sobrescribe"),
+            "Hemos decidido usar pnpm, ya que npm rompe el CI": ("decision", "Usar pnpm", "npm rompe el CI"),
+            "Nunca hagas push directo a main.": ("rule", "Nunca hagas push directo a main", ""),
+            "Prefiero mensajes de commit cortos": ("preference", "Prefiero mensajes de commit cortos", ""),
+            # French
+            "Désormais on ne modifie jamais dist/ à la main, parce que le build l'écrase.": (
+                "rule", "On ne modifie jamais dist/ à la main", "le build l'écrase"),
+            "Nous avons décidé d'utiliser pnpm, car npm casse la CI": ("decision", "Utiliser pnpm", "npm casse la CI"),
+            "Il ne faut jamais pousser sur main.": ("rule", "Il ne faut jamais pousser sur main", ""),
+            "Je préfère des messages de commit courts": ("preference", "Je préfère des messages de commit courts", ""),
+        }
+        for text, want in cases.items():
+            with self.subTest(text):
+                [got] = decisions.find_decisions(text)
+                self.assertEqual((got["kind"], got["what"], got["why"]), want)
+                self.assertIn(got["said"].rstrip("."), text)
+
+    def test_not_decisions_in_other_languages(self):
+        for text in ("Ne znam zašto build pada", "Zašto koristimo npm?", "Nema veze, ostavi to", "Popravi login bug",
+                     "Не знам зашто билд пада", "Ich weiß nicht, warum der Build immer fehlschlägt", "Keine Ahnung",
+                     "No sé por qué el build siempre falla", "No te preocupes por los tests", "¿Siempre usamos pnpm?",
+                     "Je ne sais pas pourquoi le build échoue toujours", "Ne t'inquiète pas pour les tests",
+                     "Ça ne marche pas", "Did the car break down again", "Nothing is verboten here, just try it",
+                     "Look at the car model in src/models", "The USA region is slow today"):
+            with self.subTest(text):
+                self.assertEqual(decisions.find_decisions(text), [])
+
+    def test_sentences_start_with_any_capital(self):
+        self.assertEqual(decisions.sentences("Koristimo pnpm.  Što se testova tiče, nikad ih ne preskačemo. "
+                                             "Шта даље? ¿Y ahora? Ok. done."),
+                         ["Koristimo pnpm.", "Što se testova tiče, nikad ih ne preskačemo.", "Шта даље?",
+                          "¿Y ahora?", "Ok. done."])
 
     def test_not_decisions(self):
         for text in ("which package manager do we use and why?", "I don't know why the build fails",

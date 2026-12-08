@@ -93,7 +93,7 @@ def messages_to_check(entries):
 
 
 def _norm(text):
-    return " ".join(re.findall(r"[a-z0-9']+", (text or "").lower()))
+    return " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)*", (text or "").lower()))
 
 
 def already_recorded(found, records, session_id):

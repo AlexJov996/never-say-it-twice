@@ -797,7 +797,7 @@ def normalise_tool(pattern):
 
 def topic_words(text):
     words = set()
-    for word in re.findall(r"[a-z0-9_]+", text.lower().replace("'", "")):
+    for word in re.findall(r"\w+", text.lower().replace("'", "")):  # letters of any script: č, ш, ü
         if len(word) < 3 or word in _STOPWORDS or word.isdigit():
             continue
         if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):

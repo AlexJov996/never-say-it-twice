@@ -10,7 +10,8 @@ when a written rule keeps being broken.
 **Remembers what was agreed, and why.** When you state a decision, rule or preference ("we use pnpm, not npm,
 because CI uses pnpm"), Claude saves it as a record before answering: what was decided, why, your exact words, and
 when. With no reason given, Claude saves it and asks you why. If Claude misses one, the end-of-turn hook finds it in
-the transcript and saves it. The next session starts with every project-wide record in Claude's context.
+the transcript and saves it. You can say it in any language; the end-of-turn hook knows the shapes in English,
+Serbian (Latin and Cyrillic), German, Spanish and French, and keeps the record in the words you used. The next session starts with every project-wide record in Claude's context.
 
 **Knows when a rule stops applying.** A record can carry an end condition: a date, a branch merged, a tag, a file
 that appears or disappears, text that a file contains or lacks. At each session start the plugin checks them,
