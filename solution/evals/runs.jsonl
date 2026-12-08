@@ -109,3 +109,15 @@
 {"date": "2026-12-08T11:49:51Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.i7XEvf"}
 {"date": "2026-12-08T11:50:05Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.tQOC2v"}
 {"date": "2026-12-08T11:50:25Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.agHEsY"}
+{"date": "2026-12-08T12:34:48Z", "job": "01-remember", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-01-remember.lqRxzG"}
+{"date": "2026-12-08T12:34:58Z", "job": "02-expire", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-02-expire.Y1ApS9"}
+{"date": "2026-12-08T12:35:15Z", "job": "03-scope", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-03-scope.IIa0UN"}
+{"date": "2026-12-08T12:35:31Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.p42VN6"}
+{"date": "2026-12-08T12:35:45Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.bpzcfT"}
+{"date": "2026-12-08T12:36:05Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.rlOxda"}
+{"date": "2026-12-08T12:36:17Z", "job": "01-remember", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-01-remember.1QQMqF"}
+{"date": "2026-12-08T12:36:27Z", "job": "02-expire", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-02-expire.5zkQcs"}
+{"date": "2026-12-08T12:36:39Z", "job": "03-scope", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-03-scope.aUM3hd"}
+{"date": "2026-12-08T12:36:56Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.ghBvV7"}
+{"date": "2026-12-08T12:37:11Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.MbxeuY"}
+{"date": "2026-12-08T12:37:33Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.E14zqW"}

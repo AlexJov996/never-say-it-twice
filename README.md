@@ -53,10 +53,17 @@ the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turn
 
 A rule saved without a pattern (by the end-of-turn hook, by `remember`, or by hand) gets one from the command it
 names: "Never run git stash in this repo" counts `git stash`, `git stash pop` and the rest, and stays a
-project-wide rule. The pattern is never broader than what was said. When a rule names no command the plugin can
-be sure of, `remember` says so. Options are no way around a pattern: `git -C . stash list`,
-`git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all `git stash`, while
-`git log stash` is not.
+project-wide rule. Script names keep their colons ("Never run `pnpm db:export`"). A branch after "to", "on" or
+"onto" is part of the pattern without the preposition: "Never force-push to main" counts
+`git push --force origin main` and `git push origin main --force-with-lease`, not a force-push to another branch.
+A rule that names no command gets one from the path it names, when that path is in the project: "Don't touch
+wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read), and a
+sentence about a path that isn't there counts nothing. Rules in Serbian, German, Spanish and French are read the
+same way ("Nikad ne pokreći git stash", "Nie git stash ausführen", "N'utilise jamais npm"). The pattern is never
+broader than what was said. When a rule names no command or path the plugin can be sure of, `remember` says so;
+when it does, `remember` says what breaches are counted on. Options are no way around a pattern:
+`git -C . stash list`, `git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all
+`git stash`, while `git log stash` is not.
 
 ## Install
 
@@ -139,7 +146,7 @@ While a turn is saving memory, a Read of `.env*`, `*.pem`, `credentials*` or `.n
 
 | Hook | Listens to | What it does |
 |---|---|---|
-| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` at the top of the repository if missing, and moves there a store an older version left in a subfolder. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed (at most ten lines). Gives Claude the index and every project-wide record. |
+| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` in the project if missing (see `<project>` above), and moves to the top of the repository a store an older version left in a subfolder. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed (at most ten lines). Gives Claude the index and every project-wide record. |
 | `UserPromptSubmit` | every prompt | Brings back records whose task words are in the prompt. Adds the standing instruction and a filled-in template for saving a record. When the prompt is about `CLAUDE.md`, tells Claude to ask tidy for a replace-not-append proposal first. Marks the turn as saving memory when the prompt asks for something to be remembered. |
 | `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved. Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Refuses a `CLAUDE.md` line or table row that contradicts or repeats one that stays. Otherwise adds the scoped records that match the file or command as context. |
 | `PostToolUse` | same tools | Checks and indexes a record file Claude wrote. Keeps a failure seen in a command's output, or turns a pending failure into a failure record when a different form of the command works. Counts a breach when a finished call matches a never-rule, and switches the rule to block at two. |
