@@ -235,9 +235,10 @@ def _command_match(pattern, command):
     words, in place (the program also by its base name: /usr/bin/git is git), with only options between them:
     "git -C . stash", "git --no-pager stash" and "git -c core.pager=cat stash" are "git stash" (an option that
     takes a value takes the next word with it, per _VALUE_OPTIONS). Every later pattern word must come after
-    them, in order. Each word is a glob ("--force*" also takes --force-with-lease). So
-    "git push origin main --force" matches, and "git push origin main", "git commit -m 'git push --force'",
-    "git log stash" and "echo git push --force" do not. A pattern that is only "*" matches every command."""
+    them: an option (a word starting with "-") anywhere, any other word in order. Each word is a glob
+    ("--force*" also takes --force-with-lease). So "git push origin main --force" matches "git push --force*" and
+    "git push --force* main", and "git push origin main", "git commit -m 'git push --force'", "git log stash" and
+    "echo git push --force" do not. A pattern that is only "*" matches every command."""
     pattern_words = pattern.split()
     if pattern_words and pattern_words[-1] == "*":
         pattern_words = pattern_words[:-1]
@@ -267,7 +268,10 @@ def _command_match(pattern, command):
             position += 1
         if not ok:
             continue
-        for p in rest:
+        after = words[position:]
+        if not all(any(fnmatch.fnmatchcase(w, p) for w in after) for p in rest if p.startswith("-")):
+            continue
+        for p in (p for p in rest if not p.startswith("-")):
             while position < len(words) and not fnmatch.fnmatchcase(words[position], p):
                 position += 1
             if position == len(words):

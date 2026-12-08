@@ -41,14 +41,18 @@ KNOWN_PROGRAMS = frozenset("""
 
 _RUN_VERB = r"(?:run|running|execute|executing|exec|call|calling|invoke|invoking|type|typing)"
 _LEAD_VERB = re.compile(r"^(?:(?:ever|again|just)\s+)*(?:(%s|use|using|do|doing|try|trying)\s+)?" % _RUN_VERB, re.I)
-# Where the forbidden part ends: a clause break, or a word that starts a reason, condition or alternative.
-_CLAUSE_END = re.compile(r"\s*(?:[,;:(]|\s-+\s|\s—|\s(?:because|since|unless|until|when|whenever|while|if|but|"
+# Where the forbidden part ends: a clause break, or a word that starts a reason, condition or alternative. A colon
+# breaks only before a space, so script names like db:export, build:prod and test:e2e stay whole; nothing inside
+# backticks breaks (see _clause_end).
+_CLAUSE_END = re.compile(r"\s*(?:[,;(]|:(?=\s|$)|\s-+\s|\s—|\s(?:because|since|unless|until|when|whenever|while|if|but|"
                          r"instead|otherwise|so that|as it|as they|use|prefer)\b)", re.I)
 # Words around the command that only say where or how, not which command: dropped.
 _FILLER_END = re.compile(r"\s+(?:(?:in|on|inside|within|across|for|throughout)\s+(?:this|the|our|any)\s+(?:repo(?:sitory)?"
                          r"|project|codebase|code\s?base|workspace|folder|directory|machine|checkout)|here|again|"
                          r"anymore|any\s?more|ever|directly|manually|by\s+hand|yourself|please|at\s+all|locally|"
                          r"on\s+your\s+own)$", re.I)
+# "to main", "onto develop": the branch or target after a command. The preposition is dropped and the word kept.
+_PREPOSITIONS = frozenset(("to", "on", "onto", "into", "against", "towards"))
 _SHELL_WORD = re.compile(r"^[\w@%+=:,./*~-]+$")
 _SCRIPT = re.compile(r"^(?:\.{0,2}/\S+|\S+\.(?:sh|bash|py|js|mjs|ts|rb|pl|php))$")
 
@@ -64,10 +68,35 @@ def _command_in(phrase, run_verb):
         words = _FILLER_END.sub("", " " + " ".join(words)).split()
     if not words or not all(_SHELL_WORD.match(w) for w in words):
         return None
+    words = _git_push_verb(words)
+    if len(words) >= 3 and words[-2].lower() in _PREPOSITIONS:
+        words = words[:-2] + words[-1:]  # "git push --force to main" is "git push --force main"
     program = words[0]
     if not (program in KNOWN_PROGRAMS or _SCRIPT.match(program) or (run_verb and shutil.which(program))):
         return None
     return " ".join(words)
+
+
+def _git_push_verb(words):
+    """ "force-push" and "force push" are git push --force; "push" alone is git push, when no other word names a
+    program ("Never push docker images" is no git rule)."""
+    lower = [w.lower() for w in words]
+    if lower[:1] == ["force-push"]:
+        return ["git", "push", "--force"] + words[1:]
+    if lower[:2] == ["force", "push"]:
+        return ["git", "push", "--force"] + words[2:]
+    if lower[:1] == ["push"] and not any(w in KNOWN_PROGRAMS for w in words[1:]):
+        return ["git"] + words
+    return words
+
+
+def _clause_end(rest):
+    """Where the forbidden part of rest ends: the first _CLAUSE_END outside a backticked span, or None."""
+    spans = [m.span() for m in re.finditer(r"`[^`]*`", rest)]
+    for end in _CLAUSE_END.finditer(rest):
+        if not any(a < end.end() and end.start() < b for a, b in spans):
+            return end
+    return None
 
 
 def simple_command(command):
@@ -80,7 +109,8 @@ def implied_commands(rec):
     ["git stash"] from "Never run git stash in this repo", ["git stash", "git reset --hard"] from "Never run
     `git stash` or `git reset --hard`". Only the forbidden part counts ("Never use npm, use pnpm" names npm), and
     a phrase that names no program it can be sure of gives nothing: under-matching is safe, over-blocking is not.
-    The words left after the command stay in the pattern, so "Never git push to main" never matches a plain push."""
+    The words left after the command stay in the pattern, so "Never git push --force to main" (the preposition
+    dropped: "git push --force main") never matches a force-push to another branch."""
     a = rec["applies"]
     if a["tools"] or a["paths"] or not is_never_rule(rec):
         return []
@@ -89,7 +119,7 @@ def implied_commands(rec):
     if not negation:
         return []
     rest = body[negation.end():].strip()
-    end = _CLAUSE_END.search(rest)
+    end = _clause_end(rest)
     if end:
         rest = rest[:end.start()]
     found = []
@@ -106,7 +136,9 @@ def _implied_match(rec, tool_name, tool_input):
     command = (tool_input or {}).get("command")
     if tool_name != "Bash" or not isinstance(command, str):
         return False
-    return any(scopes._command_match(p, command) for p in implied_commands(rec))
+    # "--force" said is any git force: --force-with-lease and --force-if-includes too.
+    patterns = [re.sub(r"(?<!\S)--force(?!\S)", "--force*", p) for p in implied_commands(rec)]
+    return any(scopes._command_match(p, command) for p in patterns)
 
 
 def action_matches(rec, tool_name, tool_input, rel_paths):

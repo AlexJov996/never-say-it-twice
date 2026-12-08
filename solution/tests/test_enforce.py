@@ -272,7 +272,7 @@ class ImpliedCommandTest(unittest.TestCase):
             ("Never ever run docker compose down directly", ["docker compose down"]),
             ("Do not run make deploy-prod by hand", ["make deploy-prod"]),
             ("Never run ./scripts/reset-db.sh", ["./scripts/reset-db.sh"]),
-            ("Never git push to main", ["git push to main"]),  # narrower, never broader, than what was said
+            ("Never git push to main", ["git push main"]),  # narrower, never broader, than what was said
             # Nothing a command can be matched on: no breach counted, as before.
             ("Don't edit dist/", []), ("Never commit secrets", []), ("Never deploy on Fridays", []),
             ("Do not run migrations on prod", []), ("Never touch the database", []), ("Avoid long functions", []),
@@ -281,6 +281,46 @@ class ImpliedCommandTest(unittest.TestCase):
         for what, patterns in cases:
             with self.subTest(what=what):
                 self.assertEqual(enforce.implied_commands(store.new_record("rule", what)), patterns)
+
+    def assert_implied(self, what, patterns, breaches, not_breaches=()):
+        rec = store.new_record("rule", what)
+        self.assertEqual(enforce.implied_commands(rec), patterns)
+        for command in breaches:
+            with self.subTest(what=what, command=command):
+                self.assertTrue(enforce.action_matches(rec, "Bash", {"command": command}, []))
+        for command in not_breaches:
+            with self.subTest(what=what, command=command):
+                self.assertFalse(enforce.action_matches(rec, "Bash", {"command": command}, []))
+
+    def test_a_colon_inside_backticked_commands_does_not_cut_the_clause(self):
+        self.assert_implied("Never run `pnpm db:export` or `pnpm db:push`", ["pnpm db:export", "pnpm db:push"],
+                            ["pnpm db:export", "pnpm db:push --force"], ["pnpm db", "pnpm db:seed"])
+
+    def test_a_colon_inside_a_bare_command_does_not_cut_the_clause(self):
+        self.assert_implied("Never run pnpm db:export", ["pnpm db:export"], ["pnpm db:export"],
+                            ["pnpm db", "pnpm db:import"])
+        self.assert_implied("Never run npm run build:prod", ["npm run build:prod"], ["npm run build:prod"])
+        self.assert_implied("Don't run yarn test:e2e: it needs the staging database", ["yarn test:e2e"],
+                            ["yarn test:e2e"], ["yarn test"])
+
+    FORCE_PUSHES_TO_MAIN = ("git push --force origin main", "git push origin main --force-with-lease",
+                            "git push origin main --force")
+    NOT_FORCE_PUSHES_TO_MAIN = ("git push origin main", "git push --force origin feature", "git pull origin main")
+
+    def test_the_preposition_before_a_branch_is_dropped(self):
+        self.assert_implied("Never git push --force to main", ["git push --force main"],
+                            self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
+
+    def test_force_push_is_git_push_force(self):
+        self.assert_implied("Never force-push to main", ["git push --force main"],
+                            self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
+        self.assert_implied("Never force push to main", ["git push --force main"],
+                            self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
+
+    def test_push_alone_is_git_push(self):
+        self.assert_implied("Never push --force to main", ["git push --force main"],
+                            self.FORCE_PUSHES_TO_MAIN, self.NOT_FORCE_PUSHES_TO_MAIN)
+        self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never push docker images")), [])
 
     def test_only_when_applies_is_empty(self):
         self.assertEqual(enforce.implied_commands(store.new_record("rule", "Never run git stash", paths=["x/**"])),
