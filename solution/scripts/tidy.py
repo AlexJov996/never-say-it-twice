@@ -6,8 +6,9 @@ Claude makes it.
     tidy.py                  the full report
     tidy.py --propose        (the new CLAUDE.md line on stdin) where that line should go: in place of the line it
                              contradicts or repeats, quoted exactly, or as a new line when nothing conflicts
-    tidy.py --session-start  the findings in one line each, at most ten, and only when the store or CLAUDE.md
-                             changed since the last run (used by the SessionStart hook)
+    tidy.py --session-start  duplicates and contradictions in one short line each, at most three and then an
+                             "N more" line, and the long lines in one line that counts them, only when the store
+                             or CLAUDE.md changed since the last run (used by the SessionStart hook)
 
 What it reports:
 - records on one subject (duplicates), and records that contradict each other (one says do, the other don't, or
@@ -34,7 +35,7 @@ import store  # noqa: E402
 
 MAX_LINE = 200
 MAX_FILE_LINES = 150
-SESSION_START_LINES = 10
+SESSION_START_LINES = 3
 COMMAND = "/never-say-it-twice:tidy"
 
 Line = collections.namedtuple("Line", "file number text body")
@@ -522,18 +523,22 @@ def report(root):
     return "\n".join(out)
 
 
-def one_line(finding):
-    text = finding.summary
-    if finding.proposal:
-        rel_file, number, old, new = finding.proposal
-        text += " Propose: %s %s." % ("remove" if new is None else "replace " + _quote(old, 70) + " with",
-                                      _quote(old, 70) if new is None else _quote(new.replace("\n", " / "), 90))
-    return text
+def session_start_lines(root, limit=SESSION_START_LINES, dead_pointers=()):
+    """What session start says about tidying. Duplicates and contradictions (only when the store or CLAUDE.md
+    changed since the last run) and dead_pointers (the stale check's CLAUDE.md lines, every session start) are one
+    short line each, without the edit to propose (that stays in tidy): limit lines at most, then one "N more"
+    line. Long lines and an over-long file are one line in total that only counts them: never a list."""
+    found = changed_findings(root)
+    lines = ["Tidy: " + f.summary for f in found if f.kind in ("duplicate", "contradiction")] + list(dead_pointers)
+    if len(lines) > limit:
+        lines = lines[:limit] + ["Tidy: %d more; run %s for all of them." % (len(lines) - limit, COMMAND)]
+    size = size_line(found)
+    return lines + ([size] if size else [])
 
 
-def session_start_lines(root, limit=SESSION_START_LINES):
-    """One line per finding, at most limit, when the store or CLAUDE.md changed since the last run; else []. Dead
-    pointers are left to the stale check, which runs at every session start."""
+def changed_findings(root):
+    """tidy's findings without dead pointers (the stale check has those), when the store or CLAUDE.md changed since
+    the last call; else []."""
     mark = os.path.join(store.memory_dir(root), ".tidy")
     stamp = fingerprint(root)
     try:
@@ -548,10 +553,32 @@ def session_start_lines(root, limit=SESSION_START_LINES):
             f.write(stamp + "\n")
     except OSError:
         pass
-    lines = ["Tidy: " + one_line(f) for f in found]
-    if len(lines) > limit:
-        lines = lines[: limit - 1] + ["Tidy: %d more; run %s for all of them." % (len(lines) - limit + 1, COMMAND)]
-    return lines
+    return found
+
+
+def size_line(found):
+    """One line that counts the long lines and says when a file is over-long, per file, or ""."""
+    long_lines, too_long = collections.OrderedDict(), {}
+    for f in found:
+        if f.kind == "long-line":
+            rel_file = f.summary.split(" line ", 1)[0]
+            long_lines[rel_file] = long_lines.get(rel_file, 0) + 1
+        elif f.kind == "too-long":
+            match = re.match(r"^(.*) is (\d+) lines \(over", f.summary)
+            if match:
+                too_long[match.group(1)] = int(match.group(2))
+                long_lines.setdefault(match.group(1), 0)
+    parts = []
+    for rel_file, count in long_lines.items():
+        said = []
+        if count:
+            said.append("has %d line%s over %d characters" % (count, "" if count == 1 else "s", MAX_LINE))
+        if rel_file in too_long:
+            said.append("is %d lines long (over %d)" % (too_long[rel_file], MAX_FILE_LINES))
+        parts.append("%s %s" % (rel_file, " and ".join(said)))
+    if not parts:
+        return ""
+    return "Tidy: %s; run %s to see them." % (", ".join(parts), COMMAND)
 
 
 def fingerprint(root):

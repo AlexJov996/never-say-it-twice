@@ -28,8 +28,12 @@ one of those is gone, you get "Possibly stale: …" with the way to confirm or r
 ## Only where it belongs
 
 **Applies a rule only where it belongs.** A record can be scoped to paths (`src/api/**`), commands
-(`Bash:psql*`) or task words ("migration"). A scoped rule is never shown at session start. It comes back as context
-right when Claude touches a matching file, runs a matching command, or you mention the task. Path-scoped records
+(`Bash:psql*`) or task words ("migration"). A scoped rule is not shown at session start, only counted ("3 more
+records apply only to certain folders, tasks or commands"). It comes back as context right when Claude touches a
+matching file, runs a matching command, or you mention the task. A never-rule is the exception: it is the one thing
+Claude must know before it acts, so every active never-rule is printed at session start, first among the
+project-wide records, whatever its scope, with one line on what a breach is counted on ("enforced on: Bash `git
+push --force* main`", "enforced on: dist/**", or in a few words why nothing is), and it is left out of the count. Path-scoped records
 are also written as native Claude Code rules (`.claude/rules/<id>.md`), which Claude Code loads on its own for
 matching files.
 
@@ -61,9 +65,17 @@ Two records about different commands of one program are different subjects, what
 forbids, with the words after it (see Block repeat breaches): "Never run `git push` to main" (`git push main`) and
 "Never force-push to main" (`git push --force main`) both stay, and a force-push to main breaks both; "Never git push
 --force to main" says the second again and replaces it, and so does `-f` for `--force`. Numbers, in digits or words
-("two"), say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass lists duplicates,
-contradictions and overlong lines. For `CLAUDE.md` it proposes the exact old line and the exact new line, so a rule
-is replaced, not appended next to the one it contradicts. A line repeats another only when the words they share are
+("two"), say nothing about the subject. When the store or `CLAUDE.md` changes, a tidy pass runs at the next session
+start and stays short: duplicates, contradictions and `CLAUDE.md` lines that point at something gone, one short line
+each without the edit to propose ("Tidy: CLAUDE.md line 34 repeats line 3.", "Possibly stale: CLAUDE.md line 5 (…):
+the make target "test" … is no longer there."), three at most and then "Tidy: N more; run /never-say-it-twice:tidy
+for all of them."; and the overlong lines and an overlong file in one line that only counts them ("Tidy: CLAUDE.md
+has 28 lines over 200 characters; run /never-say-it-twice:tidy to see them."), never a list. Records marked possibly
+stale and retired records keep their own lines. Claude is told to mention these, one short line each, only when your
+prompt is about `CLAUDE.md` or the project memory; otherwise it does what you asked and says nothing about them, so
+"remember this" gets a reply about what was remembered. With nothing to tidy there is no Tidy line at all.
+`/never-say-it-twice:tidy` gives the full list, and for `CLAUDE.md` it proposes the exact old line and the exact new
+line, so a rule is replaced, not appended next to the one it contradicts. A line repeats another only when the words they share are
 most of the shorter line and a fair part of the longer one: a short table row does not repeat a long paragraph that
 names the same things, and a record is not left out of the session start as "already in CLAUDE.md" because such a
 paragraph shares a few of its words. A table row counts like a line: "| Package manager | pnpm |" contradicts "We use
@@ -104,7 +116,14 @@ A rule that names no command gets one from the path it names, when that path is 
 wiki/families" counts an edit or write under `wiki/families/` (a read only when the rule says read), and a
 sentence about a path that isn't there counts nothing. Rules in Serbian, German, Spanish and French are read the
 same way ("Nikad ne pokreći git stash", "Nie git stash ausführen", "N'utilise jamais npm"). The pattern is never
-broader than what was said. When a rule names no command or path the plugin can be sure of, `remember` says so;
+broader than what was said, also when Claude gives the patterns itself: a never-rule saved with `applies.tools`
+patterns that leave out the branch or target its sentence names (a word after to, on, onto, into or against in the
+forbidden part, like "Never force-push to main" with `Bash:git push --force*` and `Bash:git push -f*`) is narrowed
+to it (`Bash:git push --force* main`, `Bash:git push -f* main`), and `remember` prints "narrowed to what you said:
+…". Its kind is kept as given. Nothing changes when a pattern already names the word or the sentence names none
+("Never run `pnpm db:push`" with `Bash:pnpm db:push*`). Claude is told that a never-rule is kind rule, and to leave
+applies empty when the sentence already names the command: the plugin reads it from what.
+When a rule names no command or path the plugin can be sure of, `remember` says so;
 when it does, `remember` says what breaches are counted on. Options are no way around a pattern:
 `git -C . stash list`, `git --no-pager stash`, `git -c core.pager=cat stash` and `sudo -u root git stash` are all
 `git stash`, while `git log stash` is not. Neither is the shell: `eval 'git stash'`, `` echo `git stash` ``,

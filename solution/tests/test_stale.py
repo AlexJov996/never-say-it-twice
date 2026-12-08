@@ -214,9 +214,9 @@ class SessionStartLifecycleTest(HookCase):
         commit(self.root, "Makefile", MAKEFILE.replace("test:", "check:").replace("test build", "check build"))
         out = self.start()
         self.assertIn('Possibly stale: CLAUDE.md line 3 ("Always run make test before pushing."): the make target '
-                      '"test" (for `make test`) is no longer there (targets now: build, check). Propose replacing it '
-                      'with "Always run make check before pushing." to the person; change CLAUDE.md only if they '
-                      "accept.", out)
+                      '"test" (for `make test`) is no longer there (targets now: build, check).', out)
+        self.assertNotIn("Propose", out)  # the edit is in /never-say-it-twice:tidy
+        self.assertIn('new: Always run make check before pushing.', self.hook("tidy.py"))
         self.assertEqual(read(os.path.join(self.root, "CLAUDE.md")), text)
 
     def test_the_seen_file_is_git_ignored(self):

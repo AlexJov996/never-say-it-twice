@@ -27,8 +27,9 @@ condition is now true, and tells you which and why. When a path, make target or 
 `CLAUDE.md` line points at is gone, you get "Possibly stale: …" with the way to confirm or retire it.
 
 **Only where it belongs.** A record can be scoped to paths (`src/api/**`), commands (`Bash:psql*`) or task words
-("migration"). A scoped rule is never shown at session start. It comes back right when Claude touches a matching
-file, runs a matching command, or you mention the task. Path-scoped records are also written as native Claude Code
+("migration"). A scoped rule is not shown at session start, only counted. It comes back right when Claude touches a
+matching file, runs a matching command, or you mention the task. A never-rule is always shown at session start,
+first and whatever its scope, with what a breach is counted on ("enforced on: Bash `git push --force* main`"). Path-scoped records are also written as native Claude Code
 rules (`.claude/rules/<id>.md`), which Claude Code loads on its own for matching files.
 
 **Learn from failures.** When a command fails and a different form of it then works (`npm test` failed,
@@ -37,9 +38,12 @@ rules (`.claude/rules/<id>.md`), which Claude Code loads on its own for matching
 words ("the last commits on main") and right before the failing command is tried again.
 
 **Keep CLAUDE.md clean.** There is only ever one active record per subject: a new decision supersedes the old one
-(yarn → pnpm), and you are told in one line what replaced what. When the store or `CLAUDE.md` changes, a tidy pass
-lists duplicates, contradictions and overlong lines. For `CLAUDE.md` it proposes the exact old line and the exact
-new line, so a rule is replaced, not appended next to the one it contradicts. `CLAUDE.md` is never changed without you.
+(yarn → pnpm), and you are told in one line what replaced what. When the store or `CLAUDE.md` changes, the next
+session start lists at most three duplicates, contradictions or dead pointers, one short line each, and counts
+overlong lines in one line ("CLAUDE.md has 28 lines over 200 characters; run /never-say-it-twice:tidy to see
+them"). Claude mentions them only when your prompt is about `CLAUDE.md` or the memory. `/never-say-it-twice:tidy` gives the full list, and
+for `CLAUDE.md` the exact old line and the exact new line, so a rule is replaced, not appended next to the one it
+contradicts. `CLAUDE.md` is never changed without you.
 
 **Block repeat breaches.** A call that goes through although a "never" or "don't" rule forbids it is a breach,
 matched by code, never by judgment: a pattern on the command, a glob on the path. Saying it was broken ("you used
@@ -183,7 +187,7 @@ and the line to replace is quoted.
 
 | Hook | Listens to | What it does |
 |---|---|---|
-| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` in the project if missing (see `<project>` above), and moves to the top of the repository a store an older version left in a subfolder. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed (at most ten lines). Gives Claude the index and every project-wide record. |
+| `SessionStart` | every session start (new, resume, clear, compact) | Creates `.claude/memory/` in the project if missing (see `<project>` above), and moves to the top of the repository a store an older version left in a subfolder. Retires records whose `until` is now true. Flags records and `CLAUDE.md` lines that point at something gone. Runs tidy if the store or `CLAUDE.md` changed: at most three duplicate, contradiction or dead-pointer lines (then "N more") and one line counting overlong lines, which Claude mentions only when the prompt is about `CLAUDE.md` or the memory. Gives Claude the index, every project-wide record and every never-rule whatever its scope (first, with what it is enforced on); other scoped records are only counted. |
 | `UserPromptSubmit` | every prompt | Brings back records whose task words are in the prompt; a never-rule about a command comes back when the prompt names its subcommand ("push" for `git push --force`), with a line to keep the rule in the answer too and never offer the forbidden command as a fallback. Adds the standing instruction and a filled-in template for saving a record. When the prompt is about `CLAUDE.md`, tells Claude to ask tidy for a replace-not-append proposal first. Marks the turn as saving memory when the prompt asks for something to be remembered. |
 | `PreToolUse` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Bash` | Lets the plugin's own save and tidy commands run without a prompt. Refuses a Read of a secrets file while memory is being saved. Keeps `index.md` and `log.md` plugin-only and scrubs what Claude writes into the store. Denies a call that breaks a blocking rule and logs "Blocked …". Refuses a `CLAUDE.md` line or table row that contradicts or repeats one that stays. Otherwise adds the scoped records that match the file or command as context, and, for a call with the program and subcommand of a blocking never-rule (`git push origin master`), the rule and a line not to fall back to the forbidden form. |
 | `PostToolUse` | same tools | Checks and indexes a record file Claude wrote. Keeps a failure seen in a command's output, or turns a pending failure into a failure record when a different form of the command works. Counts a breach when a finished call matches a never-rule, and switches the rule to block at two. |
