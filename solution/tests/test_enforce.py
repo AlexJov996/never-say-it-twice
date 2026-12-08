@@ -415,6 +415,104 @@ class ImpliedPathTest(unittest.TestCase):
         self.assertEqual(enforce.enforced_on(rec), "breaches are counted on: public/photos/** (from its what)")
 
 
+GENERATED = "Never edit anything under src/generated"
+
+
+class ShellWriteTest(EnforceCase):
+    """A file changed through the shell breaks a path rule like an Edit of it does."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.root, "src", "generated"))
+        with open(os.path.join(self.root, "src", "generated", "x.ts"), "w") as f:
+            f.write("export {}\n")
+
+    def generated_rule(self, **kw):
+        kw.setdefault("paths", ["src/generated/**"])
+        return self.add(GENERATED, kind="rule", **kw)
+
+    def breaches_of(self, command, **kw):
+        rec = self.generated_rule(**kw)
+        self.after("Bash", {"command": command})
+        count = self.rule(rec)["breaches"]
+        store.retire(self.root, rec["id"], "next case")
+        return count
+
+    def test_sed_in_place_is_a_breach(self):
+        self.assertEqual(self.breaches_of("sed -i 's/a/b/' src/generated/x.ts"), 1)
+        self.assertEqual(self.breaches_of("sed -i '' -e 's/a/b/' src/generated/x.ts"), 1)
+
+    def test_a_heredoc_into_the_file_is_a_breach(self):
+        self.assertEqual(self.breaches_of("cat > src/generated/x.ts <<'EOF'\nexport const a = 1\nEOF"), 1)
+
+    def test_appending_is_a_breach(self):
+        self.assertEqual(self.breaches_of("echo x >> src/generated/x.ts"), 1)
+
+    def test_tee_is_a_breach(self):
+        self.assertEqual(self.breaches_of("echo x | tee src/generated/x.ts"), 1)
+
+    def test_cp_into_the_folder_is_a_breach(self):
+        self.assertEqual(self.breaches_of("cp a src/generated/x.ts"), 1)
+
+    def test_mv_into_the_folder_is_a_breach(self):
+        self.assertEqual(self.breaches_of("mv a src/generated/x.ts"), 1)
+
+    def test_rm_there_is_a_breach(self):
+        self.assertEqual(self.breaches_of("rm src/generated/x.ts"), 1)
+
+    def test_touch_there_is_a_breach(self):
+        self.assertEqual(self.breaches_of("touch src/generated/x.ts"), 1)
+
+    def test_a_rule_saved_without_applies_counts_shell_writes_too(self):
+        self.assertEqual(self.breaches_of("sed -i 's/a/b/' src/generated/x.ts", paths=[]), 1)
+
+    def test_reading_is_not_a_breach(self):
+        for command in ("cat src/generated/x.ts", "git diff src/generated", "grep -rn export src/generated",
+                        "ls src/generated", "sed -n 1p src/generated/x.ts", "cp src/generated/x.ts /tmp/x.ts",
+                        "echo x > src/other.ts"):
+            with self.subTest(command):
+                self.assertEqual(self.breaches_of(command), 0)
+
+    def test_a_rule_about_reading_counts_a_shell_read(self):
+        rec = self.add("Never read files in src/generated", kind="rule", paths=["src/generated/**"])
+        self.after("Bash", {"command": "cat src/generated/x.ts"})
+        self.assertEqual(self.rule(rec)["breaches"], 1)
+
+    def test_a_blocking_rule_denies_a_shell_write(self):
+        rec = self.generated_rule()
+        for _ in range(2):
+            self.after("Bash", {"command": "sed -i 's/a/b/' src/generated/x.ts"})
+        self.assertEqual(self.rule(rec)["enforce"], "block")
+        denied = self.before("Bash", {"command": "echo x > src/generated/y.ts"})
+        self.assertEqual(denied["permissionDecision"], "deny")
+        self.assertNotEqual(self.before("Bash", {"command": "cat src/generated/x.ts"}).get("permissionDecision"),
+                            "deny")
+
+    def test_the_paths_a_command_writes(self):
+        cases = (
+            ("echo hi 2>&1 | tail", []),
+            ("echo hi > /dev/null", []),
+            ("npm test >/dev/null 2>&1", []),
+            ("echo x > out.txt 2>&1", ["out.txt"]),
+            ("cat > a/b.ts <<'EOF'\nx > not/a/target\nEOF", ["a/b.ts"]),
+            ("cat src/generated/x.ts", []),
+            ("git diff src/generated", []),
+            ("sed -i.bak 's/a/b/' a.txt b.txt", ["a.txt", "b.txt"]),
+            ("sed 's/a/b/' a.txt > b.txt", ["b.txt"]),
+            ("cp -r a b c/", ["c"]),
+            ("cp -t dest a b", ["dest"]),
+            ("mv old.ts new.ts", ["old.ts", "new.ts"]),
+            ("chmod +x run.sh", ["run.sh"]),
+            ("chown -R me:staff build", ["build"]),
+            ("truncate -s 0 log.txt", ["log.txt"]),
+            ("sudo rm -rf dist", ["dist"]),
+            ("tee -a one.txt two.txt < in.txt", ["one.txt", "two.txt"]),
+        )
+        for command, want in cases:
+            with self.subTest(command):
+                self.assertEqual(scopes.written_paths_in_command(command, self.root, self.root), want)
+
+
 class MatcherTest(unittest.TestCase):
     def test_words_in_place_and_in_order(self):
         match = scopes._command_match

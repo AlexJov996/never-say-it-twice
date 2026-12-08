@@ -224,7 +224,11 @@ def scoped_context(hook_input):
     rel_paths = scopes.paths_in_tool_input(tool_name, tool_input, root, hook_input.get("cwd"))
     found, where = [], []
     for rec in store.load_records(root, status="active"):
-        matched, hits = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths)
+        paths = rel_paths
+        if tool_name == "Bash" and rec["applies"]["paths"]:
+            # what the command writes, not every path it names: "cat src/api/x.ts" changes nothing there
+            paths = enforce.bash_paths(rec, tool_input, rel_paths, root, hook_input.get("cwd"))
+        matched, hits = scopes.tool_call_matches(rec, tool_name, tool_input, paths)
         if matched:
             found.append(rec)
             where.extend(h for h in hits if h not in where)

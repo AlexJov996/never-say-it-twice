@@ -50,6 +50,8 @@ part keeps the line's list marker and its **bold** and `code`. `CLAUDE.md` is ne
 code, never by judgment: a word-by-word pattern on the command, a glob on the path), it counts as a breach and is
 logged with the session and what was run. After two breaches the rule blocks: the next such call is denied, with
 the rule, its reason and your own words. `/never-say-it-twice:unblock <id>` turns it back into a reminder.
+A rule about files is broken by a shell command that changes them as much as by an edit: `sed -i`, `>` and `>>`,
+`tee`, `cp`, `mv`, `rm` or `touch` there count, while `cat`, `grep` or `git diff` only read and count nothing.
 Saying it was broken counts too: a prompt like "you used npm again, I told you we use pnpm" (or "opet", "schon
 wieder", "otra vez", "encore") adds a breach, logged with your words, to the one never-rule it fits, and to none
 when it fits no rule or two equally, or when the call you mean was already counted since your previous prompt.

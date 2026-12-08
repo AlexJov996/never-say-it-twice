@@ -339,6 +339,126 @@ def paths_in_tool_input(tool_name, tool_input, root, cwd=None):
     return found
 
 
+# What a shell command writes. A redirection: an optional fd number or &, the operator, and the target either
+# attached (">/dev/null") or as the next word. "2>&1" is read by the tokenizer as "2>", "&", "1": a "2>" with no
+# target writes nothing.
+_REDIRECT = re.compile(r"^(?:\d*|&)(>>|>\||>|<>|<<<|<<-|<<|<)(.*)$")
+_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+# Programs that change the files they are given, and the options of each that take a value.
+_WRITERS = {
+    "sed": {"-e", "-f", "-l", "--expression", "--file", "--line-length"},
+    "tee": set(), "touch": {"-t", "-d", "-r"}, "truncate": {"-s", "-r", "--size", "--reference"},
+    "chmod": set(), "chown": set(), "chgrp": set(), "rm": set(), "rmdir": set(), "unlink": set(),
+    "cp": {"-t", "-S", "--target-directory", "--suffix"}, "mv": {"-t", "-S", "--target-directory", "--suffix"},
+}
+
+
+def _strip_heredocs(command):
+    """command without the bodies of its here-documents: their lines are text for the program, not commands."""
+    out, pending = [], []
+    for line in command.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        out.append(line)
+        pending.extend(m.group(2) for m in _HEREDOC.finditer(line))
+    return "\n".join(out)
+
+
+def _redirects(words):
+    """(the words that are the program and its arguments, the files its output is redirected to)."""
+    args, targets, i = [], [], 0
+    while i < len(words):
+        m = _REDIRECT.match(words[i]) if words[i] else None
+        if not m:
+            args.append(words[i])
+            i += 1
+            continue
+        target = m.group(2)
+        if not target and i + 1 < len(words):
+            i += 1
+            target = words[i]
+        if m.group(1).startswith(">") or m.group(1) == "<>":
+            if target and not target.startswith("&"):
+                targets.append(target)
+        i += 1
+    return args, targets
+
+
+def _operands(words, value_options):
+    """The non-option words after the program, skipping the value of each option in value_options."""
+    out, i, options_done = [], 1, False
+    while i < len(words):
+        word = words[i]
+        if options_done or word == "-" or not word.startswith("-"):
+            out.append(word)
+        elif word == "--":
+            options_done = True
+        elif word in value_options:
+            i += 1
+        i += 1
+    return out
+
+
+def _option_value(words, short, long):
+    """The value of option short ("-t dir") or long ("--target-directory=dir"), or None."""
+    for i, word in enumerate(words):
+        if word == short and i + 1 < len(words):
+            return words[i + 1]
+        if word.startswith(long + "="):
+            return word[len(long) + 1:]
+    return None
+
+
+def _files_written(words):
+    """The file words a simple command (program first) changes, from the program and its arguments."""
+    program = os.path.basename(words[0]) if words else ""
+    if program == "dd":
+        return [w[3:] for w in words[1:] if w.startswith("of=")]
+    if program not in _WRITERS:
+        return []
+    if program == "sed":
+        in_place = [i for i, w in enumerate(words) if re.match(r"^-[A-Za-z]*i", w) or w.startswith("--in-place")]
+        if not in_place:
+            return []
+        words = list(words)
+        for i in in_place:
+            if words[i] == "-i" and i + 1 < len(words) and words[i + 1] == "":
+                words[i + 1] = "-"  # BSD sed -i '': the empty backup suffix, not a file
+        files = [w for w in _operands(words, _WRITERS["sed"]) if w != "-"]
+        has_script = any(w in ("-e", "-f", "--expression", "--file") or w.startswith(("--expression=", "--file="))
+                         for w in words)
+        return files if has_script else files[1:]
+    operands = [w for w in _operands(words, _WRITERS[program]) if w]
+    if program in ("chmod", "chown", "chgrp") and not any(w.startswith("--reference") for w in words):
+        return operands[1:]  # the mode or owner first
+    if program in ("cp", "mv"):
+        target = _option_value(words, "-t", "--target-directory")
+        if target is not None:
+            return [target] + (operands if program == "mv" else [])
+        if len(operands) < 2:
+            return []
+        return operands if program == "mv" else operands[-1:]  # mv also takes the files away from where they were
+    return operands
+
+
+def written_paths_in_command(command, root, cwd=None):
+    """The project-relative paths a shell command writes: the targets of > and >> (not 2>&1, not /dev/null or
+    anything else outside the project), the file arguments of sed -i, tee, touch, truncate, chmod, chown, rm, and
+    the target of cp and mv (and the files mv moves away). A command that only reads (cat, grep, ls, git diff,
+    sed without -i) writes nothing. [] for a command that can't be parsed."""
+    commands = simple_commands(_strip_heredocs(command)) if isinstance(command, str) else None
+    found = []
+    for words in commands or []:
+        args, targets = _redirects(words)
+        for word in targets + _files_written(args):
+            rel = relative_path(word.rstrip("/") or word, root, cwd)
+            if rel and rel not in found:
+                found.append(rel)
+    return found
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Tasks
 

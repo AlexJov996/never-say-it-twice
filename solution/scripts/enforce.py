@@ -9,7 +9,8 @@
 Matching is code, never a judgment call: the command pattern is matched word by word (scopes._command_match,
 quote-aware, with options between the program and its subcommand passed over, so "git -C . stash" is
 "git stash"), paths by glob (scopes.glob_match). A rule scoped only to paths is about changing those files, so
-only Write, Edit, MultiEdit and NotebookEdit can break it (and Read, when the rule's what says "read").
+only Write, Edit, MultiEdit and NotebookEdit can break it (and Read, when the rule's what says "read"), and a Bash
+call that writes there (scopes.written_paths_in_command: sed -i, > and >>, tee, cp, mv, rm, touch...).
 A never-rule with neither applies.tools nor applies.paths (as the Stop hook and /remember save most of them) is
 matched on the command its what names (implied_commands): "Never run git stash in this repo" is Bash `git stash`;
 else on the path it names, when that path is in the project (implied_paths): "Don't touch wiki/families" is an edit
@@ -221,18 +222,35 @@ def _project_glob(root, word):
     return None
 
 
-def _implied_path_match(rec, tool_name, rel_paths, root):
+def _implied_path_match(rec, tool_name, tool_input, rel_paths, root, cwd):
     globs = implied_paths(rec, root)
-    if not globs or not _may_touch_paths(rec, tool_name):
-        return False
-    return any(scopes.glob_match(g, p) for g in globs for p in rel_paths)
+    paths = paths_it_touches(rec, tool_name, tool_input, rel_paths, root, cwd) if globs else []
+    return any(scopes.glob_match(g, p) for g in globs for p in paths)
+
+
+def _says_read(rec):
+    return bool(re.search(r"\b(?:read|open|cat|look)\b", rec["what"], re.I))
 
 
 def _may_touch_paths(rec, tool_name):
     """A rule about paths is about changing those files: only the write tools break it, and Read when its what
-    says read."""
-    reads = re.search(r"\b(?:read|open|cat|look)\b", rec["what"], re.I)
-    return tool_name in WRITE_TOOLS or (tool_name == "Read" and bool(reads))
+    says read. (Bash: see bash_paths.)"""
+    return tool_name in WRITE_TOOLS or (tool_name == "Read" and _says_read(rec))
+
+
+def bash_paths(rec, tool_input, rel_paths, root=None, cwd=None):
+    """The paths a Bash call touches for a rule about paths: the files it writes (scopes.written_paths_in_command:
+    sed -i, > and >>, tee, cp, mv, rm, touch...), and, when the rule's what says read, every path it names too."""
+    written = scopes.written_paths_in_command((tool_input or {}).get("command"), root or store.project_root(), cwd)
+    return written + [p for p in rel_paths if p not in written] if _says_read(rec) else written
+
+
+def paths_it_touches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None):
+    """The paths of this call that a rule about paths is about: what a Bash call writes (bash_paths), the file of a
+    write tool, the file of a Read when the rule says read; [] for any other call."""
+    if tool_name == "Bash":
+        return bash_paths(rec, tool_input, rel_paths, root, cwd)
+    return list(rel_paths) if _may_touch_paths(rec, tool_name) else []
 
 
 def _implied_match(rec, tool_name, tool_input):
@@ -244,14 +262,16 @@ def _implied_match(rec, tool_name, tool_input):
     return any(scopes._command_match(p, command) for p in patterns)
 
 
-def action_matches(rec, tool_name, tool_input, rel_paths, root=None):
-    """root is the project, for implied_paths: by default store.project_root()."""
+def action_matches(rec, tool_name, tool_input, rel_paths, root=None, cwd=None):
+    """root is the project, for implied_paths and the files a Bash call writes: by default store.project_root().
+    cwd is where a Bash call runs, for its relative paths."""
     a = rec["applies"]
     if not (a["tools"] or a["paths"]):
         return (_implied_match(rec, tool_name, tool_input)
-                or _implied_path_match(rec, tool_name, rel_paths, root))
+                or _implied_path_match(rec, tool_name, tool_input, rel_paths, root, cwd))
     if a["paths"] and not a["tools"]:
-        if not _may_touch_paths(rec, tool_name):
+        rel_paths = paths_it_touches(rec, tool_name, tool_input, rel_paths, root, cwd)
+        if not rel_paths:
             return False
     matched, _ = scopes.tool_call_matches(rec, tool_name, tool_input, rel_paths)
     return matched
@@ -272,7 +292,7 @@ def _call(hook_input):
     root = store.project_root(hook_input)
     tool_name, tool_input = hook_input.get("tool_name"), hook_input.get("tool_input") or {}
     rel_paths = scopes.paths_in_tool_input(tool_name, tool_input, root, hook_input.get("cwd"))
-    return root, tool_name, tool_input, rel_paths
+    return root, tool_name, tool_input, rel_paths, hook_input.get("cwd")
 
 
 def breaches(hook_input):
@@ -280,18 +300,18 @@ def breaches(hook_input):
     as updated (their breaches and enforce after counting)."""
     if hook_input.get("hook_event_name") not in (None, "PostToolUse"):
         return []  # PostToolUseFailure: it didn't go through
-    root, tool_name, tool_input, rel_paths = _call(hook_input)
+    root, tool_name, tool_input, rel_paths, cwd = _call(hook_input)
     broken = [r for r in store.load_records(root, status="active")
-              if is_never_rule(r) and action_matches(r, tool_name, tool_input, rel_paths, root)]
+              if is_never_rule(r) and action_matches(r, tool_name, tool_input, rel_paths, root, cwd)]
     action = "%s %s" % (tool_name, summary(tool_name, tool_input, root))
     return [store.record_breach(root, r["id"], hook_input.get("session_id"), action) for r in broken]
 
 
 def blocking(hook_input):
     """Before a call: the active records with enforce block that it matches."""
-    root, tool_name, tool_input, rel_paths = _call(hook_input)
+    root, tool_name, tool_input, rel_paths, cwd = _call(hook_input)
     return [r for r in store.load_records(root, status="active")
-            if r["enforce"] == "block" and action_matches(r, tool_name, tool_input, rel_paths, root)]
+            if r["enforce"] == "block" and action_matches(r, tool_name, tool_input, rel_paths, root, cwd)]
 
 
 def deny_reason(records):

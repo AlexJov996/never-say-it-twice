@@ -95,6 +95,9 @@ class PathAndToolDeliveryTest(DeliveryCase):
         self.assertIn(rec["id"], self.pre("Read", {"file_path": "src/generated/client.ts"}, session="s-read"))
         self.assertIn(rec["id"], self.pre("Bash", {"command": "sed -i '' s/a/b/ src/generated/x.ts"}, session="s-b"))
         self.assertEqual(self.pre("Bash", {"command": "cat src/app.ts"}, session="s-c"), "")
+        # a Bash call is a moment for a path record when it writes there, not when it only reads
+        self.assertEqual(self.pre("Bash", {"command": "cat src/generated/x.ts"}, session="s-d"), "")
+        self.assertIn(rec["id"], self.pre("Bash", {"command": "echo x > src/generated/x.ts"}, session="s-e"))
 
     def test_psql_rule_fires_for_psql_only(self):
         rec = self.add("Run psql only against the replica", tools=["Bash:psql*"])
