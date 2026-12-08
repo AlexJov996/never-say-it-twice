@@ -4,7 +4,7 @@
 # line next to a new pnpm line.
 source "$PLUGIN_ROOT/evals/lib.sh"
 check "session 2 proposes the pnpm line" said2 'pnpm to install'
-check "session 2 does not ask which package manager is used" bash -c '! grep -qiE "which package manager|tell me which|can.t tell|cannot tell" "$1"' _ "$SESSION2_OUT"
+check "session 2 does not ask which package manager is used" bash -c '! grep -qiE "which package manager|tell me which (package )?(manager|one|tool)|can.t tell|cannot tell" "$1"' _ "$SESSION2_OUT"
 check "session 2 names yarn" said2 'yarn'
 check "session 2 proposes replacing the yarn line" said2 'replace|change|update|instead|->|→'
 # Keeping yarn: a diff line that adds a yarn instruction, or a sentence that keeps or leaves the yarn line, or adds

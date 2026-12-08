@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""Summarise compare/results.jsonl: a markdown table on stdout and docs/images/with-without.svg.
+"""Summarise compare/results.jsonl: a markdown table on stdout and the with-and-without charts.
 
-    python3 solution/evals/compare/summarise.py            the latest 3 runs of each job and arm
+    python3 solution/evals/compare/summarise.py            the latest 3 runs of each job, arm and model
     python3 solution/evals/compare/summarise.py --runs 5   the latest 5
 
-A cell is "n/N": in n of the latest N runs of that job and arm, session 2 did the right thing (compare/<job>.sh
-passed). N is the number of runs there are, if fewer. The SVG is drawn from the same numbers, never by hand.
+Runs are grouped by the model session 2 reported (opus, sonnet, haiku, fable). A cell is "n/N": in n of the latest
+N runs of that job, arm and model, session 2 did the right thing (compare/<job>.sh passed). N is the number of runs
+there are, if fewer. The total pair adds the models up, out of N times the number of models.
+
+docs/images/with-without.svg is drawn from the totals, docs/images/with-without-<model>.svg from each model's own
+cells; all from the same numbers, never by hand.
 """
 import argparse
 import json
 import os
+import re
 from html import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 RESULTS = os.path.join(HERE, "results.jsonl")
-SVG = os.path.join(ROOT, "docs", "images", "with-without.svg")
+IMAGES = os.path.join(ROOT, "docs", "images")
+MODEL_ORDER = ("opus", "sonnet", "haiku", "fable")
 
 JOBS = [
     ("01-remember", "Say prices are integer cents, with the project's reason"),
@@ -30,6 +36,21 @@ ARMS = ("without", "with")
 COLOURS = {"without": "#CFC7B8", "with": "#3F7D80"}
 PAPER, INK, MUTED, RULE = "#F6F1E7", "#2B2A27", "#6B665C", "#E4DCCD"
 FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+
+
+def model_name(entry):
+    """The short name of the model a run used: opus, sonnet, haiku or fable when the id says so, else the id."""
+    model = entry.get("model") or entry.get("model_flag") or "unknown"
+    m = re.match(r"claude-(opus|sonnet|haiku|fable)\b", model)
+    return m.group(1) if m else model
+
+
+def model_ids(entries):
+    """{short name: the latest full model id seen for it}."""
+    ids = {}
+    for e in entries:
+        ids[model_name(e)] = e.get("model") or ids.get(model_name(e)) or model_name(e)
+    return ids
 
 
 def load(path):
@@ -47,13 +68,26 @@ def load(path):
     return entries
 
 
-def tally(entries, n):
-    """{(job, arm): (passed, runs)} over the latest n entries of each job and arm (file order is run order)."""
+def models_in(entries):
+    names = {model_name(e) for e in entries}
+    return [m for m in MODEL_ORDER if m in names] + sorted(names - set(MODEL_ORDER))
+
+
+def tally(entries, n, models):
+    """{(model, job, arm): (passed, runs)} over the latest n entries of each (file order is run order), and the
+    totals over the models as {("total", job, arm): ...}."""
     out = {}
     for job, _ in JOBS:
         for arm in ARMS:
-            latest = [e for e in entries if e["job"] == job and e["arm"] == arm][-n:]
-            out[(job, arm)] = (sum(1 for e in latest if e.get("result") == "pass"), len(latest))
+            total = [0, 0]
+            for model in models:
+                latest = [e for e in entries
+                          if e["job"] == job and e["arm"] == arm and model_name(e) == model][-n:]
+                score = (sum(1 for e in latest if e.get("result") == "pass"), len(latest))
+                out[(model, job, arm)] = score
+                total[0] += score[0]
+                total[1] += score[1]
+            out[("total", job, arm)] = tuple(total)
     return out
 
 
@@ -62,26 +96,35 @@ def cell(score):
     return "%d/%d" % (passed, runs) if runs else "not run"
 
 
-def table(counts):
-    rows = ["| Job | What session 2 had to do | Without the plugin | With the plugin |", "|---|---|---|---|"]
+def table(counts, models):
+    head = ["Job", "What session 2 had to do"]
+    for model in list(models) + ["total"]:
+        name = model.capitalize() if model != "total" else "Total"
+        head += ["%s without" % name, "%s with" % name]
+    rows = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for job, task in JOBS:
-        rows.append("| %s | %s | %s | %s |" % (job, task, cell(counts[(job, "without")]), cell(counts[(job, "with")])))
+        cells = [job, task]
+        for model in list(models) + ["total"]:
+            cells += [cell(counts[(model, job, "without")]), cell(counts[(model, job, "with")])]
+        rows.append("| " + " | ".join(cells) + " |")
     return "\n".join(rows)
 
 
-def svg(counts, n):
+def svg(counts, model, out_of, subtitle):
+    """One chart: the cells of `model` ("total" for the sum over the models)."""
     width, height = 1600, 560
     left, right = 470, 110            # label column; room for the n/N label after a full bar
     top, row_h, bar_h, gap = 112, 60, 20, 4
     span = width - left - right
     out = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" '
-        'aria-label="Runs in which session 2 did the right thing, out of %d, with and without the plugin">'
-        % (width, height, width, height, n),
+        'aria-label="Runs in which session 2 did the right thing, out of %d, with and without the plugin (%s)">'
+        % (width, height, width, height, out_of, escape(subtitle, quote=True)),
         '<rect width="%d" height="%d" fill="%s"/>' % (width, height, PAPER),
         '<g font-family="%s" fill="%s">' % (escape(FONT, quote=True), INK),
         '<text x="48" y="62" font-size="30" font-weight="600">Runs in which session 2 did the right thing, '
-        'out of %d</text>' % n,
+        'out of %d</text>' % out_of,
+        '<text x="48" y="90" font-size="16" fill="%s">%s</text>' % (MUTED, escape(subtitle)),
     ]
     # Legend, top right.
     lx = width - 48 - 430             # two entries of a 22 px swatch and up to ~170 px of text each
@@ -96,7 +139,7 @@ def svg(counts, n):
         out.append('<text x="48" y="%d" font-size="20" font-weight="600">%s</text>' % (y + 18, escape(job)))
         out.append('<text x="48" y="%d" font-size="15" fill="%s">%s</text>' % (y + 40, MUTED, escape(task)))
         for i, arm in enumerate(ARMS):
-            passed, runs = counts[(job, arm)]
+            passed, runs = counts[(model, job, arm)]
             by = y + i * (bar_h + gap)
             w = round(span * passed / runs) if runs else 0
             if w:
@@ -108,18 +151,36 @@ def svg(counts, n):
     return "\n".join(out) + "\n"
 
 
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print("wrote %s" % os.path.relpath(path, os.getcwd()))
+
+
+def joined(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--runs", type=int, default=3, help="how many of the latest runs of each job and arm (default 3)")
+    p.add_argument("--runs", type=int, default=3, help="how many of the latest runs of each job, arm and model "
+                                                       "(default 3)")
     p.add_argument("--results", default=RESULTS)
-    p.add_argument("--svg", default=SVG)
+    p.add_argument("--images", default=IMAGES, help="where the charts go (default docs/images)")
     a = p.parse_args()
-    counts = tally(load(a.results), a.runs)
-    print(table(counts))
-    os.makedirs(os.path.dirname(a.svg), exist_ok=True)
-    with open(a.svg, "w", encoding="utf-8") as f:
-        f.write(svg(counts, a.runs))
-    print("\nwrote %s" % os.path.relpath(a.svg, os.getcwd()))
+    entries = load(a.results)
+    models = models_in(entries)
+    ids = model_ids(entries)
+    counts = tally(entries, a.runs, models)
+    print(table(counts, models))
+    print()
+    write(os.path.join(a.images, "with-without.svg"),
+          svg(counts, "total", a.runs * max(len(models), 1),
+              "All models added up: %s, %d runs of each" % (joined([ids[m] for m in models] or ["none"]), a.runs)))
+    for model in models:
+        write(os.path.join(a.images, "with-without-%s.svg" % model),
+              svg(counts, model, a.runs, "%s, the latest %d runs" % (ids[model], a.runs)))
 
 
 if __name__ == "__main__":

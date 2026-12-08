@@ -131,7 +131,7 @@ def main_part(command):
         command = re.split(r"(?<!\|)\|(?!\|)", command)[0]
     elif "|" in command.replace("||", ""):
         return None
-    for part in scopes.command_parts(command)[1:] or [command]:
+    for part in [p for p, _ in _split_chain(command)] or [command]:  # split outside quotes only
         words = _words(part)
         if not words:
             continue
@@ -173,6 +173,59 @@ def describe_command(command):
             break
         pattern.append(w)
     return {"text": " ".join(words), "pattern": " ".join(pattern), "program": program, "subjects": subjects}
+
+
+def _split_chain(command):
+    """[(piece, operator before it)] for the pieces of a command joined by ; & && || or a newline, outside quotes.
+    A pipe stays inside its piece, and so does & in a redirection (2>&1, &> log)."""
+    pieces, buf, op, quote, i, n = [], [], "", None, 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            buf.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                buf.append(command[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+        elif c == "\\" and i + 1 < n:
+            buf.append(command[i:i + 2])
+            i += 2
+            continue
+        elif command.startswith(("&&", "||"), i):
+            pieces.append(("".join(buf).strip(), op))
+            buf, op = [], command[i:i + 2]
+            i += 2
+            continue
+        elif c in ";\n" or (c == "&" and not (buf and buf[-1] in "<>") and command[i + 1:i + 2] != ">"):
+            pieces.append(("".join(buf).strip(), op))
+            buf, op = [], ";"
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    pieces.append(("".join(buf).strip(), op))
+    return [(p, o) for p, o in pieces if p]
+
+
+def worked_parts(command):
+    """The simple commands that a Bash call Claude Code reported as successful shows to have worked: every part of
+    an && chain, but after a ; only the last part ("a; b" exits with b's status, so a may have failed), and none of
+    a chain with || (either side may be the one that ran). A here-document is taken whole."""
+    if not isinstance(command, str) or not command.strip():
+        return []
+    if "<<" in command:
+        return [command.strip()]
+    pieces = _split_chain(command)
+    last = max((i for i, (_, op) in enumerate(pieces) if op == ";"), default=0)
+    tail = pieces[last:]
+    if any(op == "||" for _, op in tail[1:]):
+        return []
+    return [p for p, _ in tail]
 
 
 def same_subject(failed, worked):
@@ -261,16 +314,19 @@ def failure_record(item, worked, session_id):
 def learn_from_success(root, command, session_id):
     """After a command succeeded: turn a pending failure about the same subject into a failure record.
     Returns the records written."""
-    worked = describe_command(command)
-    if worked is None:
+    # Each part that worked, so that "git branch -a && git log trunk -3" teaches what "git log main -3" should have
+    # been, not only its first part.
+    worked_list = [w for w in (describe_command(p) for p in worked_parts(command)) if w]
+    if not worked_list:
         return []
     written = []
     for item in load_pending(root):
         failed = {"text": item["command"], "subjects": set(item.get("subjects") or [])}
-        if failed["text"] == worked["text"]:
+        if any(failed["text"] == w["text"] for w in worked_list):
             clear_pending(item)  # the same command worked this time: nothing new to learn
             continue
-        if not same_subject(failed, worked):
+        worked = next((w for w in worked_list if same_subject(failed, w)), None)
+        if worked is None:
             continue
         rec = failure_record(item, worked, session_id)
         active = store.load_records(root, status="active")

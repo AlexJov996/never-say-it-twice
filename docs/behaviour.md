@@ -38,7 +38,9 @@ matching files.
 **Learns from what went wrong.** When a command fails and a different form of it then works (`npm test` failed,
 `pnpm test` passed; `git log main` failed, `git log trunk` worked), the plugin saves a failure record: "Use
 `pnpm test`, not `npm test`", with the error as the reason. It comes back with a prompt that names the command's
-words ("the last commits on main") and right before the failing command is tried again. A failure record Claude
+words ("the last commits on main") and right before the failing command is tried again. The form that worked can be
+one part of a chain (`git branch -a && git log trunk -3`): every part of an `&&` chain counts, after a `;` only the
+last part (the chain's status is that part's), and nothing of a chain with `||`. A failure record Claude
 saves itself, with only the command it is about, gets that command's words too. A command that ends by printing its
 own non-zero exit code (`./build.sh; echo "EXIT: $?"`) counts as failed.
 

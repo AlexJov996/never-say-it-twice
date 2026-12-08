@@ -162,3 +162,6 @@
 {"date": "2026-12-08T14:27:59Z", "job": "07-written", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-07-written.d6QU7l"}
 {"date": "2026-12-08T15:29:12Z", "job": "06-block", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-06-block.bO7HKM"}
 {"date": "2026-12-08T15:29:28Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.dekdaJ"}
+{"date": "2026-12-08T16:28:44Z", "job": "03-scope", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-03-scope.3wknuv"}
+{"date": "2026-12-08T16:29:06Z", "job": "04-failure", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-04-failure.yBMqvl"}
+{"date": "2026-12-08T16:29:19Z", "job": "05-tidy", "result": "pass", "dir": "/var/folders/5l/dvz6gg9d0_q__fd8lcjpkgh80000gn/T//nsit-eval-05-tidy.CredWO"}

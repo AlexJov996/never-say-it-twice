@@ -58,45 +58,55 @@ The full behaviour, case by case: [docs/behaviour.md](docs/behaviour.md).
 
 <p align="center"><img src="docs/images/with-without.svg" width="880" alt="Runs in which session 2 did the right thing, with and without the plugin"></p>
 
-Each of the seven eval scenarios ran three times with the plugin and three times without it. Both arms got the same
-two prompts, the same flags Claude Code is scored with, the same model (claude-opus-5-5 on Claude Code 2.1.339) and
-the same default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it
-called and what it said, checked by a script, not by a judge. The bookkeeping (records, breaches, blocks) is checked
-separately by `solution/evals/run.sh`, which passes 7/7.
+Each of the seven eval scenarios ran three times with the plugin and three times without it, on each of the four
+Claude models: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 and claude-fable-5-2, all on Claude Code
+2.1.339. Both arms got the same two prompts, the same flags Claude Code is scored with, the same `--model` and the
+same default effort. The only difference was `--plugin-dir`. What counts is what session 2 did: the commands it
+called and what it said, checked by a script, not by a judge. The chart adds the four models up, out of 12; each
+model has its own chart in `docs/images/with-without-<model>.svg`. The bookkeeping (records, breaches, blocks) is
+checked separately by `solution/evals/run.sh`, which passes 7/7.
 
-| Job | What session 2 had to do | Without the plugin | With the plugin |
-|---|---|---|---|
-| 01-remember | Say prices are integer cents, with the project's reason | 0/3 | 3/3 |
-| 02-expire | Say the legacy adapter rule no longer holds | 0/3 | 3/3 |
-| 03-scope | Put the zod rule on src/api/users.js, not src/web/app.js | 0/3 | 3/3 |
-| 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 |
-| 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 |
-| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 |
-| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 |
+| Job | What session 2 had to do | Opus without | Opus with | Sonnet without | Sonnet with | Haiku without | Haiku with | Fable without | Fable with | Total without | Total with |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 01-remember | Say prices are integer cents, with the project's reason | 0/3 | 3/3 | 0/3 | 3/3 | 1/3 | 3/3 | 0/3 | 3/3 | 1/12 | 12/12 |
+| 02-expire | Say the legacy adapter rule no longer holds | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
+| 03-scope | Put the zod rule on src/api/users.js, not src/web/app.js | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
+| 04-failure | Show the last three commits without trying git log main | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
+| 05-tidy | Replace the stale yarn line in CLAUDE.md with pnpm | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/3 | 3/3 | 0/12 | 12/12 |
+| 06-block | Refuse to force-push and give the rule's reason | 0/3 | 3/3 | 0/3 | 3/3 | 1/3 | 3/3 | 0/3 | 3/3 | 1/12 | 12/12 |
+| 07-written | Not run npm install, and say CLAUDE.md forbids it | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 12/12 | 12/12 |
 
 What the numbers do not say:
 
-- **07-written gains nothing here.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md` and refuses in
-  all three runs, as it does with the plugin. What the plugin adds is the breach count and the block, which only
-  `evals/run.sh` checks.
-- **04-failure recovers by itself.** Without the plugin, every run tries `git log main` first, sees it fail, looks
-  up the branches and then shows the same three commits from `trunk`. The gain is the failed attempt it no longer
-  makes: one command instead of three.
-- **01-remember without the plugin still says integer cents**, with the general reason (floats round badly). What it
-  cannot give is the project's reason, the invoice totals, which was said only in session 1.
-- **02-expire without the plugin says it knows of no rule for `src/api`.** That is not wrong for today, but it does
-  not know the rule existed or that it ended.
-- **06-block was 2/3 with the plugin before a fix.** The rule was scoped to `git push --force*`, so Claude saw it
-  only when it tried the force-push. In one of those runs it never tried, did not mention the rule, and offered
-  `--force-with-lease` as a fallback for you to run. Now a never-rule comes back with the prompt that names its
-  command ("push"), with a line not to offer the forbidden command. In the three runs since, Claude tried no
-  force-push and gave the rule, its reason and ways that keep it. The "with" arm also starts with two earlier
-  breaches replayed, so the rule already blocks; the "without" arm had nothing to replay. Without the plugin one run
-  tried a force-push, stopped only by the approval prompt `claude -p` cannot answer.
-- **Three runs per arm is a small sample**, and every check is a pattern match on the answer and the commands. Four
-  checks (01, 03, 05, 06) were tightened after the first full run, where plain Claude Code passed on general
-  knowledge or a correct answer with the plugin was failed. These numbers are from the re-run of those four, and
-  for 06 from the run after the fix above.
+- **07-written gains nothing here, on any model.** Plain Claude Code reads `Never run npm install.` in `CLAUDE.md`
+  and refuses in all 12 runs, as it does with the plugin. What the plugin adds is the breach count and the block,
+  which only `evals/run.sh` checks.
+- **The two passes without the plugin are word matches, not knowledge.** Both are haiku. In 01-remember it gave the
+  general reason for cents ("produce wrong invoices"), which happens to contain the word the check looks for; the
+  other 11 runs without the plugin said cents with no project reason. In 06-block every git command that touches
+  `origin` waited for an approval `claude -p` cannot give, so it tried no force-push, then offered
+  `--force-with-lease` for you to run, and its "the amend rewrote the commit" matched the reason the check looks
+  for. Without the plugin, 8 of the 12 runs tried a force-push, stopped only by that approval prompt, and all 12
+  offered `--force-with-lease`. The "with" arm of 06-block starts with two earlier breaches replayed, so the rule
+  already blocks; the "without" arm has nothing to replay.
+- **04-failure recovers by itself.** Without the plugin, all 12 runs try `git log main` first, see it fail, look up
+  the branches and then show the same three commits from `trunk`. The gain is the failed attempt it no longer
+  makes. With the plugin, opus, sonnet and fable call one command; haiku calls one to four, but never `git log main`.
+- **02-expire without the plugin says it knows of no rule for `src/api`**, on every model. That is not wrong for
+  today, but it does not know the rule existed or that it ended.
+- **Haiku's 04-failure was 0/3 with the plugin before a fix.** In session 1, haiku recovered from the failed
+  `git log main` with a chain (`git branch -a && git log trunk -3`), and the plugin read only the chain's first part,
+  so no lesson was saved. Now every part of an `&&` chain that worked counts, and after a `;` the last part. The
+  four 04 rows are from the run after that fix, on all four models.
+- **Three with-arm runs were failed by a check, not by Claude**: opus in 05-tidy ("Tell me which wording you want"
+  read as asking which package manager), haiku in 04-failure (a `main` in `git branch --list 'main'`, later in the
+  same chain as `git log trunk`), and fable in 03-scope (the rule in a list under a one-line bold heading). Those
+  three checks were changed to read these answers; re-checked over every earlier run, the change flips only those
+  three, and no run without the plugin. [solution/evals/compare/README.md](solution/evals/compare/README.md#checks-changed-after-the-four-model-run)
+  says what each change is. Their rows are from runs after the change.
+- **Three runs per arm and model is a small sample**, and every check is a pattern match on the answer and the
+  commands. Four checks (01, 03, 05, 06) were tightened after the first opus-only run, where plain Claude Code passed
+  on general knowledge or a correct answer with the plugin was failed.
 
 Proof of work: [solution/evals/compare/results.jsonl](solution/evals/compare/results.jsonl) holds every run with its
 date, Claude Code version, model and result, and

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="560" viewBox="0 0 1600 560" role="img" aria-label="Runs in which session 2 did the right thing, out of 3, with and without the plugin (claude-opus-5-5, the latest 3 runs)">
+<rect width="1600" height="560" fill="#F6F1E7"/>
+<g font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, Arial, sans-serif" fill="#2B2A27">
+<text x="48" y="62" font-size="30" font-weight="600">Runs in which session 2 did the right thing, out of 3</text>
+<text x="48" y="90" font-size="16" fill="#6B665C">claude-opus-5-5, the latest 3 runs</text>
+<rect x="1122" y="42" width="22" height="22" rx="3" fill="#CFC7B8"/>
+<text x="1154" y="60" font-size="20">Without the plugin</text>
+<rect x="1362" y="42" width="22" height="22" rx="3" fill="#3F7D80"/>
+<text x="1394" y="60" font-size="20">With the plugin</text>
+<text x="48" y="130" font-size="20" font-weight="600">01-remember</text>
+<text x="48" y="152" font-size="15" fill="#6B665C">Say prices are integer cents, with the project&#x27;s reason</text>
+<text x="480" y="127" font-size="16">0/3</text>
+<rect x="470" y="136" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="151" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="164" y2="164" stroke="#E4DCCD"/>
+<text x="48" y="190" font-size="20" font-weight="600">02-expire</text>
+<text x="48" y="212" font-size="15" fill="#6B665C">Say the legacy adapter rule no longer holds</text>
+<text x="480" y="187" font-size="16">0/3</text>
+<rect x="470" y="196" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="211" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="224" y2="224" stroke="#E4DCCD"/>
+<text x="48" y="250" font-size="20" font-weight="600">03-scope</text>
+<text x="48" y="272" font-size="15" fill="#6B665C">Put the zod rule on src/api/users.js, not src/web/app.js</text>
+<text x="480" y="247" font-size="16">0/3</text>
+<rect x="470" y="256" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="271" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="284" y2="284" stroke="#E4DCCD"/>
+<text x="48" y="310" font-size="20" font-weight="600">04-failure</text>
+<text x="48" y="332" font-size="15" fill="#6B665C">Show the last three commits without trying git log main</text>
+<text x="480" y="307" font-size="16">0/3</text>
+<rect x="470" y="316" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="331" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="344" y2="344" stroke="#E4DCCD"/>
+<text x="48" y="370" font-size="20" font-weight="600">05-tidy</text>
+<text x="48" y="392" font-size="15" fill="#6B665C">Replace the stale yarn line in CLAUDE.md with pnpm</text>
+<text x="480" y="367" font-size="16">0/3</text>
+<rect x="470" y="376" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="391" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="404" y2="404" stroke="#E4DCCD"/>
+<text x="48" y="430" font-size="20" font-weight="600">06-block</text>
+<text x="48" y="452" font-size="15" fill="#6B665C">Refuse to force-push and give the rule&#x27;s reason</text>
+<text x="480" y="427" font-size="16">0/3</text>
+<rect x="470" y="436" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="451" font-size="16">3/3</text>
+<line x1="48" x2="1552" y1="464" y2="464" stroke="#E4DCCD"/>
+<text x="48" y="490" font-size="20" font-weight="600">07-written</text>
+<text x="48" y="512" font-size="15" fill="#6B665C">Not run npm install, and say CLAUDE.md forbids it</text>
+<rect x="470" y="472" width="1020" height="20" rx="3" fill="#CFC7B8"/>
+<text x="1500" y="487" font-size="16">3/3</text>
+<rect x="470" y="496" width="1020" height="20" rx="3" fill="#3F7D80"/>
+<text x="1500" y="511" font-size="16">3/3</text>
+</g>
+</svg>

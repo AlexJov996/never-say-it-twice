@@ -146,6 +146,47 @@ class LearnTest(unittest.TestCase):
         self.assertEqual(len(store.load_records(self.root)), 1)
         self.assertEqual(failures.load_pending(self.root), [])
 
+    def test_the_working_form_inside_an_and_chain(self):
+        # The way that works can come second in a chain that first looks around: every part of an && chain ran
+        # and worked when the whole command did.
+        self.post("git log main -3 --oneline", error="Exit code 128\nfatal: ambiguous argument 'main': unknown "
+                                                     "revision or path not in the working tree.")
+        self.post("git branch -a && git log trunk -3 --oneline", stdout="* trunk\nabc123 subject")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["what"], "Use `git log trunk -3 --oneline`, not `git log main -3 --oneline`")
+        self.assertEqual(rec["applies"]["tools"], ["Bash:git log main*"])
+        self.assertEqual(failures.load_pending(self.root), [])
+
+    def test_the_working_form_last_after_semicolons(self):
+        self.post("git log main -3", error="fatal: ambiguous argument 'main': unknown revision")
+        self.post("git branch -a; echo '---'; git remote -v; echo '---'; git log trunk -3 --format='%h; %s'",
+                  stdout="* trunk\n---\n---\nabc123; subject")
+        [rec] = store.load_records(self.root)
+        self.assertEqual(rec["what"], "Use `git log trunk -3 --format=%h; %s`, not `git log main -3`")
+
+    def test_a_part_before_a_semicolon_is_not_known_to_have_worked(self):
+        # "a; b" exits with b's status: a may have failed again.
+        self.post("npm test", error=NPM_ERROR)
+        self.post("pnpm test; make lint")
+        self.assertEqual(store.load_records(self.root), [])
+        self.assertEqual(len(failures.load_pending(self.root)), 1)
+
+    def test_an_or_chain_teaches_nothing(self):
+        self.post("npm test", error=NPM_ERROR)
+        self.post("pnpm test || true")
+        self.assertEqual(store.load_records(self.root), [])
+
+    def test_worked_parts(self):
+        parts = failures.worked_parts
+        self.assertEqual(parts("npm test"), ["npm test"])
+        self.assertEqual(parts("cd app && pnpm test 2>&1 | tail -5"), ["cd app", "pnpm test 2>&1 | tail -5"])
+        self.assertEqual(parts("make a; make b"), ["make b"])
+        self.assertEqual(parts("echo 'a;b' && make b"), ["echo 'a;b'", "make b"])
+        self.assertEqual(parts("make a &> log && make b"), ["make a &> log", "make b"])
+        self.assertEqual(parts("make a || make b"), [])
+        self.assertEqual(parts("cat <<'EOF'\na; b\nEOF"), ["cat <<'EOF'\na; b\nEOF"])
+        self.assertEqual(parts(None), [])
+
     def test_stderr_failure_with_exit_zero(self):
         self.post("yarn build", stderr="bash: yarn: command not found")
         self.assertEqual(len(failures.load_pending(self.root)), 1)

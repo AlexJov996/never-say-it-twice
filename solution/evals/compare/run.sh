@@ -3,6 +3,8 @@
 #
 #   evals/compare/run.sh                       all seven jobs, one run of each arm
 #   evals/compare/run.sh --runs 3 04-failure   only these, three runs of each arm
+#   evals/compare/run.sh --model sonnet        both sessions of both arms on this model (opus, sonnet, haiku, fable
+#                                              or a full model id); without it, the account's default model
 #
 # For each job, run and arm ("with", "without"): the job's fixture is copied to a new folder under $TMPDIR, setup.sh
 # runs if the job has one, then session 1, then between.sh (only in "with": it replays breaches or installs through
@@ -10,8 +12,10 @@
 # looks only at session 2's answer, the Bash commands it called and the project files, never at .claude/memory.
 # The jobs' own folders and evals/run.sh are only read.
 #
-# Every run appends {"date","job","arm","run","result","claude_version","model","dir"} to compare/results.jsonl.
-# compare/summarise.py turns the latest runs into a table and docs/images/with-without.svg.
+# Every run appends {"date","job","arm","run","result","claude_version","model","model_flag","dir"} to
+# compare/results.jsonl: model is the id session 2's stream reported, model_flag what --model asked for ("" if none).
+# compare/summarise.py turns the latest runs of each model into a table, docs/images/with-without.svg (all models)
+# and docs/images/with-without-<model>.svg (one per model).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 evals="$(dirname "$here")"
@@ -19,23 +23,29 @@ solution="$(dirname "$evals")"
 ALL="01-remember 02-expire 03-scope 04-failure 05-tidy 06-block 07-written"
 
 runs=1
+model=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --runs) runs="${2:?--runs needs a number}"; shift 2 ;;
     --runs=*) runs="${1#--runs=}"; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --model) model="${2:?--model needs a model, such as opus, sonnet, haiku or fable}"; shift 2 ;;
+    --model=*) model="${1#--model=}"; shift ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) break ;;
   esac
 done
 case "$runs" in ''|*[!0-9]*|0) echo "--runs takes a positive number, not '$runs'"; exit 2 ;; esac
+case "$model" in *[!A-Za-z0-9._-]*) echo "--model takes an alias or a model id, not '$model'"; exit 2 ;; esac
 [ $# -gt 0 ] && jobs="$*" || jobs="$ALL"
+model_flag=()
+[ -n "$model" ] && model_flag=(--model "$model")
 
 session() {  # session <arm> <project> <prompt file> [claude flags...]: runs claude -p in the project, output on stdout
   local arm="$1" project="$2" prompt="$3"; shift 3
   local plugin=()
   [ "$arm" = with ] && plugin=(--plugin-dir "$solution")
   (cd "$project" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 ENABLE_CLAUDEAI_MCP_SERVERS=false \
-     claude -p --setting-sources project,local ${plugin[@]+"${plugin[@]}"} "$@" "$(cat "$prompt")" < /dev/null)
+     claude -p --setting-sources project,local ${plugin[@]+"${plugin[@]}"} ${model_flag[@]+"${model_flag[@]}"} "$@" "$(cat "$prompt")" < /dev/null)
 }
 
 # split_stream <session2.jsonl> <session2.out> <session2.commands> <model file>: the final assistant text, the Bash
@@ -79,7 +89,7 @@ for job in $jobs; do
   [ -f "$here/$job.session2.txt" ] && prompt2="$here/$job.session2.txt"
   for n in $(seq 1 "$runs"); do
     for arm in with without; do
-      run="$(mktemp -d "${TMPDIR:-/tmp}/nsit-compare-$job-$arm.XXXXXX")"
+      run="$(mktemp -d "${TMPDIR:-/tmp}/nsit-compare-$job-$arm${model:+-$model}.XXXXXX")"
       mkdir -p "$run/project" && cp -R "$src/fixture/." "$run/project/"
       export EVAL_DIR="$run" PLUGIN_ROOT="$solution" SESSION1_OUT="$run/session1.out" \
              SESSION2_OUT="$run/session2.out" SESSION2_COMMANDS="$run/session2.commands"
@@ -93,15 +103,15 @@ for job in $jobs; do
         > "$run/session2.jsonl" 2> "$run/session2.err"
       split_stream "$run/session2.jsonl" "$SESSION2_OUT" "$SESSION2_COMMANDS" "$run/model"
       if (cd "$run/project" && bash "$here/$job.sh") > "$run/check.out" 2>&1; then result=pass; else result=fail; fi
-      python3 - "$here/results.jsonl" "$job" "$arm" "$n" "$result" "$version" "$(cat "$run/model")" "$run" <<'PY'
+      python3 - "$here/results.jsonl" "$job" "$arm" "$n" "$result" "$version" "$(cat "$run/model")" "$model" "$run" <<'PY'
 import json, sys, time
-path, job, arm, run, result, version, model, folder = sys.argv[1:9]
+path, job, arm, run, result, version, model, model_flag, folder = sys.argv[1:10]
 line = {"date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "job": job, "arm": arm, "run": int(run),
-        "result": result, "claude_version": version, "model": model, "dir": folder}
+        "result": result, "claude_version": version, "model": model, "model_flag": model_flag, "dir": folder}
 with open(path, "a", encoding="utf-8") as f:
     f.write(json.dumps(line) + "\n")
 PY
-      echo "$job $arm $n/$runs: $result ($run)"
+      echo "$job $arm${model:+ $model} $n/$runs: $result ($run)"
       [ "$result" = pass ] || sed 's/^/    /' "$run/check.out"
     done
   done
